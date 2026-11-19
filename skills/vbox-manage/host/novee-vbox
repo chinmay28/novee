@@ -49,7 +49,9 @@ def run(cmd, timeout=120, check=True, **kw):
         raise Fail(f"timed out: {' '.join(cmd[:3])}")
     if check and p.returncode != 0:
         err = (p.stderr.strip() or p.stdout.strip()).splitlines()
-        raise Fail((err[-1] if err else f"{cmd[0]} failed") + f" (rc={p.returncode})")
+        # VBoxManage prints the useful line first ("VBoxManage: error: ...") and a "Context:" line last
+        best = next((l for l in err if "error:" in l and "Context:" not in l), err[-1] if err else f"{cmd[0]} failed")
+        raise Fail(best.replace("VBoxManage: error: ", "") + f" (rc={p.returncode})")
     return p.stdout
 
 
@@ -177,6 +179,15 @@ def cmd_host(a):
 
 
 def default_bridge():
+    """Interface for new bridged VMs: the one the existing bridged VMs already use (known to work on
+    this LAN), otherwise the host's default route."""
+    counts = {}
+    for n in vm_names():
+        d = vminfo(n)
+        if d.get("nic1") == "bridged" and d.get("bridgeadapter1"):
+            counts[d["bridgeadapter1"]] = counts.get(d["bridgeadapter1"], 0) + (2 if d.get("VMState") == "running" else 1)
+    if counts:
+        return max(counts, key=counts.get)
     out = run(["ip", "route", "show", "default"], timeout=5, check=False)
     m = re.search(r"dev (\S+)", out)
     return m.group(1) if m else "wlo1"
@@ -576,7 +587,7 @@ def cmd_create(a):
         save_meta(name, meta)
         log = None
         if a.flag("start") or unattended:
-            vbm("startvm", name, "--type", "headless", timeout=120)
+            start_vm(name)
             meta["phase"] = "installing" if unattended else "running-installer" if iso else "running"
             if unattended:
                 log = spawn_watcher(name)
@@ -584,7 +595,8 @@ def cmd_create(a):
             save_meta(name, meta)
     except Exception:
         try:
-            vbm("unregistervm", name, "--delete-all", check=False)
+            if vminfo(name).get("VMState") not in ("running", "paused", "starting"):
+                vbm("unregistervm", name, "--delete-all", check=False)
         except Exception:
             pass
         raise
@@ -593,6 +605,22 @@ def cmd_create(a):
             "next": ("installing by itself; poll `install-status` (about 7-10 minutes), then `ssh-setup`" if unattended else
                      "ISO attached; start it and finish the install over the console (screenshot command shows progress)" if iso else
                      "empty VM created; attach an ISO or start it")}
+
+
+def start_vm(name):
+    """Start headless. VirtualBox sometimes reports 'already locked by a session' right after a VM with the
+    same name was deleted, even though the VM did come up; verify the state instead of trusting the rc."""
+    for attempt in range(3):
+        try:
+            vbm("startvm", name, "--type", "headless", timeout=120)
+            return
+        except Fail as e:
+            time.sleep(3)
+            if vminfo(name).get("VMState") in ("running", "starting", "restoring"):
+                return
+            if "locked" in str(e) and attempt < 2:
+                time.sleep(5); continue
+            raise
 
 
 def nat_port(name):
@@ -636,7 +664,7 @@ def cmd_power(a):
         need_vm(name)
         if vminfo(name).get("VMState") == "running":
             return {"name": name, "result": "already running"}
-        vbm("startvm", name, "--type", "headless", timeout=120)
+        start_vm(name)
     else:
         guard(name, op)
         if vminfo(name).get("VMState") not in ("running", "paused"):
