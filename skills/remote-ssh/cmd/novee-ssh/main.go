@@ -37,10 +37,11 @@ const usage = `novee-ssh: log in to another machine over SSH with Novee's own ke
   key --send                 send the public key to Chinmay in the chat
   hosts                      the machines tried so far and how the last login went
 
-Options for run and sysadmin, before TARGET: --yes   --timeout SECONDS (default 45, for sysadmin 180; at most 600)   --user USER
+Options for run and sysadmin, before TARGET: --approve   --timeout SECONDS (default 45, for sysadmin 180; at most 600)   --user USER
 
 A command that only looks (ls, cat, df, ps, systemctl status ...) runs at once. Any other command
-stops with APPROVAL NEEDED and runs only with --yes, which asks Chinmay.
+stops with APPROVAL NEEDED and runs only with --approve, which asks Chinmay. A --yes changes nothing:
+it is not needed for a command that only looks and not enough for one that does more.
 A machine that does not accept the key yet gives NO KEY LOGIN: Chinmay is sent the public key and the
 line that adds it. No password is ever asked for, read or typed.
 `
@@ -136,9 +137,12 @@ type request struct {
 	timed   bool // --timeout was given
 }
 
-// parseRun reads [--yes] [--timeout N] [--user U] TARGET [--] COMMAND...
+// parseRun reads [--approve] [--timeout N] [--user U] TARGET [--] COMMAND...
 // Options are read only before TARGET; after it everything belongs to the
-// command, except a final --yes, which a model tends to put last.
+// command, except a final --approve or --yes, which a model tends to put last.
+// --approve is the owner's approval (the exec policy asks him when it sees
+// it). --yes is read and dropped: a model adds it out of habit to commands
+// that only look, and those must not cost the owner an approval.
 func parseRun(args []string) (request, error) {
 	req := request{timeout: defaultTimeout}
 	userName := ""
@@ -156,8 +160,9 @@ func parseRun(args []string) (request, error) {
 			return args[i], nil
 		}
 		switch name {
-		case "--yes":
+		case "--approve", "--approved":
 			req.yes = true
+		case "--yes", "-y":
 		case "--timeout":
 			v, err := next()
 			if err != nil {
@@ -175,7 +180,7 @@ func parseRun(args []string) (request, error) {
 			}
 			userName = v
 		default:
-			return req, fmt.Errorf("unknown option %s (options go before the machine: --yes, --timeout SECONDS, --user USER)", name)
+			return req, fmt.Errorf("unknown option %s (options go before the machine: --approve, --timeout SECONDS, --user USER)", name)
 		}
 	}
 	if i >= len(args) {
@@ -193,8 +198,9 @@ func parseRun(args []string) (request, error) {
 	if len(words) > 0 && words[0] == "--" {
 		words = words[1:]
 	}
-	if n := len(words); n > 0 && words[n-1] == "--yes" {
-		req.yes, words = true, words[:n-1]
+	for n := len(words); n > 1 && (words[n-1] == "--yes" || words[n-1] == "--approve"); n = len(words) {
+		req.yes = req.yes || words[n-1] == "--approve"
+		words = words[:n-1]
 	}
 	req.words, req.command = words, joinWords(words)
 	return req, nil
@@ -232,8 +238,8 @@ func (t *tool) cmdRun(args []string, check bool) int {
 	}
 	if ok, why := guard.ReadOnly(req.command); !ok && !req.yes {
 		fmt.Fprintf(t.out, "APPROVAL NEEDED: %s.\nNothing was run on %s.\n", why, req.target.Host)
-		fmt.Fprintf(t.out, "If Chinmay asked for exactly this command on this machine, run once: novee-ssh run --yes %s %s\n", req.target, shellQuote(req.command))
-		fmt.Fprintln(t.out, "Otherwise tell him the exact command and the machine and ask first. --yes makes OpenClaw ask him to approve it.")
+		fmt.Fprintf(t.out, "If Chinmay asked for exactly this command on this machine, run once: novee-ssh run --approve %s %s\n", req.target, shellQuote(req.command))
+		fmt.Fprintln(t.out, "Otherwise tell him the exact command and the machine and ask first. --approve makes OpenClaw ask him to approve it; --yes does nothing.")
 		return exitApproval
 	}
 	return t.execute(req, check)
@@ -250,7 +256,8 @@ var sysadminReports = map[string]bool{
 // cmdSysadmin runs the linux-sysadmin script on another machine. The script
 // stays here: python3 over there reads it from its input, so nothing is
 // installed or left on that machine. The script only reads, except
-// `manage ... --yes`, and that flag is what the exec policy asks the owner about.
+// `manage ... --yes`. The script gets that flag only when this program was
+// given --approve, which is what the exec policy asks the owner about.
 func (t *tool) cmdSysadmin(args []string) int {
 	req, err := parseRun(args)
 	if err != nil {
@@ -269,7 +276,16 @@ func (t *tool) cmdSysadmin(args []string) int {
 	if !sysadminReports[words[0]] {
 		return t.fail("%q is not a report of the sysadmin script. Reports: overview, cpu, memory, disk, processes, services, logs, network, scan, wifi, docker, hardware, users, packages, ping, trace, dns, portcheck, manage. For any other command: novee-ssh run %s COMMAND", words[0], req.target)
 	}
-	if req.yes && words[0] == "manage" {
+	kept := words[:0:0]
+	for _, w := range words {
+		if w != "--yes" && w != "--approve" {
+			kept = append(kept, w)
+		}
+		req.yes = req.yes || w == "--approve"
+	}
+	words = kept
+	plan := words[0] == "manage" && !req.yes
+	if words[0] == "manage" && req.yes {
 		words = append(words, "--yes")
 	}
 	script, err := os.ReadFile(t.sysadmin)
@@ -286,7 +302,12 @@ func (t *tool) cmdSysadmin(args []string) int {
 	if !req.timed {
 		req.timeout = sysadminTimeout
 	}
-	return t.execute(req, false)
+	code := t.execute(req, false)
+	if plan && code == exitOK {
+		fmt.Fprintf(t.out, "This was only the plan; nothing was changed on %s. On another machine the flag that carries it out is --approve, not --yes: novee-ssh sysadmin --approve %s %s\n", req.target.Host, req.target, strings.Join(words, " "))
+		fmt.Fprintln(t.out, "Run that once, and only if Chinmay asked for exactly this or agreed to the plan. OpenClaw then asks him to approve it.")
+	}
+	return code
 }
 
 // execute logs in, runs what req says, remembers how the login went and reports.

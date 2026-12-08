@@ -13,11 +13,11 @@
    "allowlist": [
     {
      "pattern": "python3",
-     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/[a-z0-9-]+/scripts/[a-z0-9_-]+\\.py(?!.*--yes)( .*)?$"
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/[a-z0-9-]+/scripts/[a-z0-9_-]+\\.py(?!.*--(yes|approve))( .*)?$"
     },
     {
      "pattern": "/usr/bin/python3*",
-     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/[a-z0-9-]+/scripts/[a-z0-9_-]+\\.py(?!.*--yes)( .*)?$"
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/[a-z0-9-]+/scripts/[a-z0-9_-]+\\.py(?!.*--(yes|approve))( .*)?$"
     },
     {
      "pattern": "ls"
@@ -281,12 +281,36 @@
      "argPattern": "^(search|check|grab|latest|send)( .*)?$"
     },
     {
+     "pattern": "python3",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/remote-ssh/scripts/remote-ssh\\.py(?!.*--approve)( .*)?$"
+    },
+    {
+     "pattern": "/usr/bin/python3*",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/remote-ssh/scripts/remote-ssh\\.py(?!.*--approve)( .*)?$"
+    },
+    {
      "pattern": "novee-ssh",
-     "argPattern": "^(?!.*--yes).*$"
+     "argPattern": "^(?!.*--approve).*$"
     },
     {
      "pattern": "/home/chinmay/.local/bin/novee-ssh",
-     "argPattern": "^(?!.*--yes).*$"
+     "argPattern": "^(?!.*--approve).*$"
+    },
+    {
+     "pattern": "python3",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin\\.py(?!.*--approve)(?!.*\\bmanage\\b)( .*)?$"
+    },
+    {
+     "pattern": "python3",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin\\.py manage ssh (?!.*--(approve|host|on|remote)).*$"
+    },
+    {
+     "pattern": "/usr/bin/python3*",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin\\.py(?!.*--approve)(?!.*\\bmanage\\b)( .*)?$"
+    },
+    {
+     "pattern": "/usr/bin/python3*",
+     "argPattern": "^(-I )?/home/chinmay/\\.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin\\.py manage ssh (?!.*--(approve|host|on|remote)).*$"
     },
     {
      "pattern": "openclaw",

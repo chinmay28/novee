@@ -1876,7 +1876,10 @@ def other_machine(argv):
                 print(f"ERROR: {name} needs a machine: {name} USER@HOST REPORT")
                 return 2
             target = value if eq else argv[i + 1]
-            forward = ["sysadmin", target] + argv[:i] + argv[i + (1 if eq else 2):]
+            rest = argv[:i] + argv[i + (1 if eq else 2):]
+            # over there the flag that carries a change out is --approve; the
+            # exec policy has already asked the owner about this --yes
+            forward = ["sysadmin", target] + ["--approve" if w == "--yes" else w for w in rest]
             break
     if forward is None:
         if argv[:2] == ["manage", "ssh"]:
@@ -1903,6 +1906,10 @@ def main(argv=None):
     if remote is not None:
         return remote
     parser = build_parser()
+    if argv is None:
+        argv = sys.argv[1:]
+    if "manage" not in argv:  # nothing but manage changes anything, so a --yes means nothing
+        argv = [a for a in argv if a != "--yes"]
     args = parser.parse_args(argv)
     NO_SUDO = args.no_sudo
     alias = {"top": "processes", "ps": "processes", "net": "network", "hw": "hardware", "pkg": "packages"}

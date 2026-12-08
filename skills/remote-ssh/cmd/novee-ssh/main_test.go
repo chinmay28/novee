@@ -179,16 +179,17 @@ func TestApproval(t *testing.T) {
 	if code != exitApproval || b.sshRuns() != 0 {
 		t.Errorf("exit code %d with %d ssh runs, want %d and 0", code, b.sshRuns(), exitApproval)
 	}
-	has(t, out, "APPROVAL NEEDED: `sudo` is not on the list", "Nothing was run on pi5", "novee-ssh run --yes chinmay@pi5 'sudo reboot'")
+	has(t, out, "APPROVAL NEEDED: `sudo` is not on the list", "Nothing was run on pi5", "novee-ssh run --approve chinmay@pi5 'sudo reboot'")
 	if _, err := os.Stat(b.keyPath); err == nil {
 		t.Error("a refused command still made a key")
 	}
 
-	// --yes where the tool wants it, and where a model tends to put it.
+	// --approve where the tool wants it, and where a model tends to put it.
 	for _, args := range [][]string{
-		{"run", "--yes", "chinmay@pi5", "sudo reboot"},
-		{"run", "chinmay@pi5", "sudo", "reboot", "--yes"},
-		{"--yes", "chinmay@pi5", "sudo", "reboot"},
+		{"run", "--approve", "chinmay@pi5", "sudo reboot"},
+		{"run", "chinmay@pi5", "sudo", "reboot", "--approve"},
+		{"run", "chinmay@pi5", "sudo", "reboot", "--yes", "--approve"},
+		{"--approve", "chinmay@pi5", "sudo", "reboot"},
 	} {
 		code, out := b.do(args...)
 		if code != exitOK {
@@ -363,8 +364,11 @@ func TestSysadminRunsTheScriptOnTheOtherMachine(t *testing.T) {
 		{[]string{"sysadmin", "chinmay@pi5", "sysadmin.py", "disk", "--path", "/var"}, "python3 - 'disk' '--path' '/var'"},
 		{[]string{"sysadmin", "chinmay@pi5", "logs", "--grep", "it's; rm -rf /"}, `python3 - 'logs' '--grep' 'it'\''s; rm -rf /'`},
 		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234"}, "python3 - 'manage' 'kill' '1234'"},
-		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234", "--yes"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
-		{[]string{"sysadmin", "--yes", "chinmay@pi5", "manage", "kill", "1234"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
+		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234", "--yes"}, "python3 - 'manage' 'kill' '1234'"},
+		{[]string{"sysadmin", "--yes", "chinmay@pi5", "manage", "kill", "--yes", "1234"}, "python3 - 'manage' 'kill' '1234'"},
+		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234", "--approve"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
+		{[]string{"sysadmin", "--approve", "chinmay@pi5", "manage", "kill", "1234"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
+		{[]string{"sysadmin", "chinmay@pi5", "cpu", "--approve"}, "python3 - 'cpu'"},
 		{[]string{"sysadmin", "chinmay@pi5", "cpu", "--yes"}, "python3 - 'cpu'"},
 	} {
 		code, out := b.do(c.args...)
@@ -403,5 +407,46 @@ func TestSysadminOffersTheKeyToo(t *testing.T) {
 	code, out := b.do("sysadmin", "chinmay@pi5", "overview")
 	if code != exitError || !strings.Contains(out, "NO KEY LOGIN") || len(b.sent) != 1 {
 		t.Errorf("code %d, %d messages\n%s", code, len(b.sent), out)
+	}
+}
+
+// A --yes is a habit of the model's. It must neither be needed for a command
+// that only looks, nor be enough for one that does more.
+func TestYesIsNotApproval(t *testing.T) {
+	b := newBench(t)
+	b.authorize(t)
+	for _, args := range [][]string{
+		{"run", "chinmay@pi5", "ls", "--yes"},
+		{"run", "--yes", "chinmay@pi5", "ls"},
+		{"chinmay@pi5", "ls", "--yes"},
+	} {
+		if code, out := b.do(args...); code != exitOK || !strings.Contains(out, "Verdict: OK. Ran `ls`") {
+			t.Errorf("%v: code %d\n%s", args, code, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"run", "chinmay@pi5", "sudo", "reboot", "--yes"},
+		{"run", "--yes", "chinmay@pi5", "sudo reboot"},
+		{"run", "-y", "chinmay@pi5", "sudo reboot"},
+	} {
+		if code, out := b.do(args...); code != exitApproval || !strings.Contains(out, "--approve") {
+			t.Errorf("%v: a --yes approved it (code %d)\n%s", args, code, out)
+		}
+	}
+	code, out := b.do("sysadmin", "chinmay@pi5", "manage", "kill", "1234", "--yes")
+	if code != exitOK || !strings.Contains(out, "only the plan") || !strings.Contains(out, "novee-ssh sysadmin --approve chinmay@pi5 manage kill 1234") {
+		t.Errorf("a manage plan: code %d\n%s", code, out)
+	}
+}
+
+// The exec policy is the other half: it must let every command through that
+// has no --approve, and stop every one that has.
+func TestExecPolicyAsksOnlyForApprove(t *testing.T) {
+	data, err := os.ReadFile("../../../../config/exec-approvals.json")
+	if err != nil {
+		t.Skip(err)
+	}
+	if n := strings.Count(string(data), `"argPattern": "^(?!.*--approve).*$"`); n != 2 {
+		t.Errorf("want the two novee-ssh entries to stop only at --approve, found %d", n)
 	}
 }
