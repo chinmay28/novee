@@ -203,7 +203,11 @@ The key pair is `~/.ssh/novee` and `~/.ssh/novee.pub` (ed25519, no passphrase), 
 
 How it connects: the system's `ssh` with `BatchMode=yes`, so nothing is ever asked for; password and keyboard-interactive logins are off. The user's `~/.ssh/config` still applies, so `Host` entries written by vbox-manage work. A machine seen for the first time is trusted and remembered (`StrictHostKeyChecking=accept-new`); one whose key later changes is refused until the owner clears the entry with `ssh-keygen -R`. A one-word name that does not resolve is tried once more as `NAME.local`. There is no terminal and no input, and a run ends after 45 seconds unless `--timeout` says otherwise.
 
-Settings: `NOVEE_SSH_DIR` (key and state in one folder, for tests), `NOVEE_SSH_BIN` (the ssh program), `NOVEE_SSH_NOTIFY_CMD` (a program that gets the message as its argument, instead of `openclaw message send`).
+`novee-ssh sysadmin USER@HOST REPORT` runs the linux-sysadmin script on the other machine: `python3 -` there reads the script from this workspace as its input, so that machine needs only `python3` (3.9 or later) and nothing is installed on it. The script keeps two small files there, as it does here: the last LAN scan and the log of `manage` actions, under `~/.cache/sysadmin-skill/`. `sysadmin.py --host USER@HOST REPORT` and `sysadmin.py ssh USER@HOST COMMAND` hand over to `novee-ssh`, because a small model writes those too.
+
+After a pull that brings a new Go skill, build it and apply the exec policy again; until then the skill shows as "needs setup" and the commands are refused.
+
+Settings: `NOVEE_SSH_DIR` (key and state in one folder, for tests), `NOVEE_SSH_SYSADMIN` (the sysadmin script to send), `NOVEE_SSH_BIN` (the ssh program), `NOVEE_SSH_NOTIFY_CMD` (a program that gets the message as its argument, instead of `openclaw message send`).
 
 ## Tests
 

@@ -66,6 +66,22 @@ func split(s string) (segments [][]string, why string) {
 		if i+1 < len(r) {
 			next = r[i+1]
 		}
+		// Throwing errors away, or joining them to the output, writes nothing.
+		if !inWord && c == '2' && next == '>' {
+			rest := string(r[i+2:])
+			skipped := false
+			for _, quiet := range []string{"/dev/null", "&1"} {
+				after := strings.TrimPrefix(rest, quiet)
+				if after != rest && (after == "" || strings.ContainsRune(" \t|;&", rune(after[0]))) {
+					i += 1 + len(quiet)
+					skipped = true
+					break
+				}
+			}
+			if skipped {
+				continue
+			}
+		}
 		switch {
 		case c == '\'':
 			j := i + 1

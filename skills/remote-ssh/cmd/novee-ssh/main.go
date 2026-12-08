@@ -27,12 +27,17 @@ const usage = `novee-ssh: log in to another machine over SSH with Novee's own ke
                              TARGET is HOST, USER@HOST or USER@HOST:PORT (a name or an IP address)
                              for example: novee-ssh run chinmay@pi5 ls -la
                                           novee-ssh run chinmay@pi5 "df -h | grep sda"
+  sysadmin TARGET REPORT     a system report of TARGET by the linux-sysadmin script, run there:
+                             overview, cpu, memory, disk, processes, services, logs, network,
+                             docker, hardware, users, packages ... with the script's own options
+                             for example: novee-ssh sysadmin chinmay@pi5 overview
+                                          novee-ssh sysadmin chinmay@pi5 services --failed
   check TARGET               does the login work?
   key                        Novee's public key (a key pair is made if there is none)
   key --send                 send the public key to Chinmay in the chat
   hosts                      the machines tried so far and how the last login went
 
-Options for run, before TARGET: --yes   --timeout SECONDS (default 45, at most 600)   --user USER
+Options for run and sysadmin, before TARGET: --yes   --timeout SECONDS (default 45, for sysadmin 180; at most 600)   --user USER
 
 A command that only looks (ls, cat, df, ps, systemctl status ...) runs at once. Any other command
 stops with APPROVAL NEEDED and runs only with --yes, which asks Chinmay.
@@ -45,10 +50,11 @@ const (
 	exitError    = 1
 	exitApproval = 3
 
-	defaultTimeout = 45 * time.Second
-	maxTimeout     = 600 * time.Second
-	resendAfter    = 10 * time.Minute // the owner is not sent the same key for the same login more often
-	scanCommand    = "python3 /home/chinmay/.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin.py scan"
+	defaultTimeout  = 45 * time.Second
+	sysadminTimeout = 180 * time.Second // a LAN scan or a walk through a big folder takes minutes
+	maxTimeout      = 600 * time.Second
+	resendAfter     = 10 * time.Minute // the owner is not sent the same key for the same login more often
+	scanCommand     = "python3 /home/chinmay/.openclaw/workspace/skills/linux-sysadmin/scripts/sysadmin.py scan"
 )
 
 // tool is one run of the program with everything it touches outside itself.
@@ -60,6 +66,7 @@ type tool struct {
 	notify    func(text string) error // a message to the owner
 	now       func() time.Time
 	localUser string // who ssh logs in as when no user is named
+	sysadmin  string // the linux-sysadmin script that `sysadmin` runs on the far side
 }
 
 func main() {
@@ -70,6 +77,10 @@ func main() {
 		keyPath: filepath.Join(home, ".ssh", "novee"),
 		notify:  notifyOwner,
 		now:     time.Now,
+	}
+	t.sysadmin = filepath.Join(home, ".openclaw", "workspace", "skills", "linux-sysadmin", "scripts", "sysadmin.py")
+	if p := os.Getenv("NOVEE_SSH_SYSADMIN"); p != "" {
+		t.sysadmin = p
 	}
 	if d := os.Getenv("NOVEE_SSH_DIR"); d != "" { // everything in one folder, for tests
 		t.dir, t.keyPath = d, filepath.Join(d, "key")
@@ -98,6 +109,8 @@ func (t *tool) run(args []string) int {
 		return t.cmdRun(args[1:], true)
 	case "run", "exec":
 		return t.cmdRun(args[1:], false)
+	case "sysadmin", "admin", "sys", "report":
+		return t.cmdSysadmin(args[1:])
 	}
 	// "novee-ssh chinmay@pi5 ls" is what a model writes that knows ssh.
 	if _, err := target.Parse(args[0]); err == nil || strings.HasPrefix(args[0], "-") {
@@ -114,9 +127,13 @@ func (t *tool) fail(format string, a ...any) int {
 // request is a parsed `run` or `check` command line.
 type request struct {
 	target  target.Target
-	command string
+	command string   // the command as it is shown, and as it is run unless remote is set
+	words   []string // the command as the words it was given in
+	remote  string   // the command line for the far side, when it is not command itself
+	input   []byte   // what the command reads as its input
 	yes     bool
 	timeout time.Duration
+	timed   bool // --timeout was given
 }
 
 // parseRun reads [--yes] [--timeout N] [--user U] TARGET [--] COMMAND...
@@ -150,7 +167,7 @@ func parseRun(args []string) (request, error) {
 			if err != nil || n < 1 || time.Duration(n)*time.Second > maxTimeout {
 				return req, fmt.Errorf("--timeout takes seconds, 1 to %d", int(maxTimeout.Seconds()))
 			}
-			req.timeout = time.Duration(n) * time.Second
+			req.timeout, req.timed = time.Duration(n)*time.Second, true
 		case "--user", "-l":
 			v, err := next()
 			if err != nil {
@@ -179,7 +196,7 @@ func parseRun(args []string) (request, error) {
 	if n := len(words); n > 0 && words[n-1] == "--yes" {
 		req.yes, words = true, words[:n-1]
 	}
-	req.command = joinWords(words)
+	req.words, req.command = words, joinWords(words)
 	return req, nil
 }
 
@@ -219,6 +236,61 @@ func (t *tool) cmdRun(args []string, check bool) int {
 		fmt.Fprintln(t.out, "Otherwise tell him the exact command and the machine and ask first. --yes makes OpenClaw ask him to approve it.")
 		return exitApproval
 	}
+	return t.execute(req, check)
+}
+
+// sysadminReports are the commands of the linux-sysadmin script.
+var sysadminReports = map[string]bool{
+	"overview": true, "cpu": true, "memory": true, "disk": true, "processes": true, "top": true, "ps": true,
+	"services": true, "logs": true, "network": true, "net": true, "scan": true, "wifi": true, "docker": true,
+	"hardware": true, "hw": true, "users": true, "packages": true, "pkg": true, "ping": true, "trace": true,
+	"dns": true, "portcheck": true, "manage": true,
+}
+
+// cmdSysadmin runs the linux-sysadmin script on another machine. The script
+// stays here: python3 over there reads it from its input, so nothing is
+// installed or left on that machine. The script only reads, except
+// `manage ... --yes`, and that flag is what the exec policy asks the owner about.
+func (t *tool) cmdSysadmin(args []string) int {
+	req, err := parseRun(args)
+	if err != nil {
+		return t.fail("%v", strings.ReplaceAll(err.Error(), "novee-ssh run USER@HOST COMMAND", "novee-ssh sysadmin USER@HOST REPORT"))
+	}
+	words := req.words
+	if len(words) == 1 {
+		words = strings.Fields(words[0]) // "services --failed" given as one quoted word
+	}
+	for len(words) > 0 && (strings.HasSuffix(words[0], "sysadmin.py") || words[0] == "python3" || words[0] == "sysadmin") {
+		words = words[1:] // the script's own name, written out of habit
+	}
+	if len(words) == 0 {
+		words = []string{"overview"}
+	}
+	if !sysadminReports[words[0]] {
+		return t.fail("%q is not a report of the sysadmin script. Reports: overview, cpu, memory, disk, processes, services, logs, network, scan, wifi, docker, hardware, users, packages, ping, trace, dns, portcheck, manage. For any other command: novee-ssh run %s COMMAND", words[0], req.target)
+	}
+	if req.yes && words[0] == "manage" {
+		words = append(words, "--yes")
+	}
+	script, err := os.ReadFile(t.sysadmin)
+	if err != nil {
+		return t.fail("the linux-sysadmin script could not be read (%v). Use plain commands instead: novee-ssh run %s COMMAND", err, req.target)
+	}
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = shellQuote(w)
+	}
+	req.command = "sysadmin " + strings.Join(words, " ")
+	req.remote = "python3 - " + strings.Join(quoted, " ")
+	req.input = script
+	if !req.timed {
+		req.timeout = sysadminTimeout
+	}
+	return t.execute(req, false)
+}
+
+// execute logs in, runs what req says, remembers how the login went and reports.
+func (t *tool) execute(req request, check bool) int {
 	pub, created, err := key.Ensure(t.keyPath, "novee")
 	if err != nil {
 		return t.fail("Novee's SSH key could not be read or made: %v", err)
@@ -229,7 +301,11 @@ func (t *tool) cmdRun(args []string, check bool) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), req.timeout)
 	defer cancel()
-	res := t.runner.Run(ctx, req.target, req.command)
+	command := req.command
+	if req.remote != "" {
+		command = req.remote
+	}
+	res := t.runner.RunInput(ctx, req.target, command, req.input)
 
 	st := loadState(t.dir)
 	name := req.target.String()
@@ -266,6 +342,9 @@ func (t *tool) report(req request, res remote.Result, check bool, pub string, h 
 			fmt.Fprintf(t.out, "Verdict: THE COMMAND FAILED. `%s` on %s%s ended with exit code %d. The login itself worked.\n", req.command, machine, as, res.ExitCode)
 		}
 		t.printOutput(res)
+		if req.input != nil && res.ExitCode == 127 {
+			fmt.Fprintf(t.out, "%s has no python3, so the sysadmin reports cannot run there. Use plain commands instead: novee-ssh run %s \"df -h\" (or free -h, uptime, ps aux, systemctl status ...).\n", machine, req.target)
+		}
 		if res.ExitCode != 0 {
 			return exitError
 		}

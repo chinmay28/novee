@@ -1860,8 +1860,48 @@ def build_parser():
     return p
 
 
+def other_machine(argv):
+    """Hand a request about another machine to novee-ssh (the remote-ssh skill).
+
+    `--host USER@HOST REPORT ...` (also --on, --remote) runs this script there;
+    `ssh USER@HOST COMMAND` runs one plain command there. Returns None when the
+    request is about this machine.
+    """
+    argv = list(argv)
+    forward = None
+    for i, a in enumerate(argv):
+        name, eq, value = a.partition("=")
+        if name in ("--host", "--on", "--remote"):
+            if not eq and i + 1 >= len(argv):
+                print(f"ERROR: {name} needs a machine: {name} USER@HOST REPORT")
+                return 2
+            target = value if eq else argv[i + 1]
+            forward = ["sysadmin", target] + argv[:i] + argv[i + (1 if eq else 2):]
+            break
+    if forward is None:
+        if argv[:2] == ["manage", "ssh"]:
+            argv = argv[1:]
+        if not argv or argv[0] not in ("ssh", "remote"):
+            return None
+        rest = argv[1:]
+        if rest[:1] == ["run"]:
+            rest = rest[1:]
+        elif len(rest) > 1 and rest[1] == "run":
+            rest = rest[:1] + rest[2:]
+        forward = ["run"] + rest
+    exe = shutil.which("novee-ssh") or os.path.expanduser("~/.local/bin/novee-ssh")
+    if not os.path.exists(exe):
+        print("ERROR: novee-ssh is not installed on this machine, so other machines cannot be reached (see docs/SETUP.md, remote-ssh).")
+        return 1
+    sys.stdout.flush()
+    os.execv(exe, [exe] + forward)
+
+
 def main(argv=None):
     global NO_SUDO
+    remote = other_machine(sys.argv[1:] if argv is None else argv)
+    if remote is not None:
+        return remote
     parser = build_parser()
     args = parser.parse_args(argv)
     NO_SUDO = args.no_sudo

@@ -92,3 +92,30 @@ func TestReasonNamesTheCommand(t *testing.T) {
 		t.Errorf("reason = %q", why)
 	}
 }
+
+func TestErrorsThrownAwayIsStillReading(t *testing.T) {
+	for _, c := range []string{
+		"systemctl status cron 2>/dev/null",
+		"systemctl status cron 2>/dev/null || systemctl status crond 2>/dev/null",
+		"df -h 2>&1 | head -3",
+		"ls /root 2>&1",
+	} {
+		if ok, why := ReadOnly(c); !ok {
+			t.Errorf("%q should pass: %s", c, why)
+		}
+	}
+	for _, c := range []string{
+		"ls 2>/dev/nullx",
+		"ls 2>/dev/sda",
+		"ls 2>/tmp/x",
+		"ls 2>>/dev/null",
+		"ls >/dev/null",
+		"echo a2>/dev/null",
+		"ls 2>&1>/tmp/x",
+		"ls 2>/dev/null > /tmp/x",
+	} {
+		if ok, _ := ReadOnly(c); ok {
+			t.Errorf("%q should need approval", c)
+		}
+	}
+}

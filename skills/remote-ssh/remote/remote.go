@@ -67,9 +67,16 @@ const maxOutput = 1 << 20
 // the whole attempt. A single-label host that does not resolve is tried once
 // more as HOST.local.
 func (r Runner) Run(ctx context.Context, t target.Target, command string) Result {
-	res := r.run(ctx, t, command)
+	return r.RunInput(ctx, t, command, nil)
+}
+
+// RunInput is Run with input: the command reads these bytes as its standard
+// input, and then the end of it. That is how a script kept on this machine is
+// run on the far side without being copied there.
+func (r Runner) RunInput(ctx context.Context, t target.Target, command string, input []byte) Result {
+	res := r.run(ctx, t, command, input)
 	if res.Outcome == UnknownHost && t.Bare() && ctx.Err() == nil {
-		if again := r.run(ctx, t.WithHost(t.Host+".local"), command); again.Outcome != UnknownHost {
+		if again := r.run(ctx, t.WithHost(t.Host+".local"), command, input); again.Outcome != UnknownHost {
 			return again
 		}
 	}
@@ -107,7 +114,7 @@ func (r Runner) Args(t target.Target, command string) []string {
 	return append(args, "--", t.Host, command)
 }
 
-func (r Runner) run(ctx context.Context, t target.Target, command string) Result {
+func (r Runner) run(ctx context.Context, t target.Target, command string, input []byte) Result {
 	bin := r.SSH
 	if bin == "" {
 		bin = "ssh"
@@ -115,6 +122,9 @@ func (r Runner) run(ctx context.Context, t target.Target, command string) Result
 	var stdout, stderr capped
 	cmd := exec.CommandContext(ctx, bin, r.Args(t, command)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 

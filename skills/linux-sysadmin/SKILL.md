@@ -1,6 +1,6 @@
 ---
 name: linux-sysadmin
-description: Inspect and manage this Linux machine and its LAN. Use for CPU, memory, disk or swap usage, "is the server ok", slow or busy system, top processes, kill a process, systemd services and their logs, journal errors, dmesg, listening ports, network interfaces, IP and MAC addresses, "what devices are on my network", LAN scan, Wi-Fi networks, open ports on a host, ping, traceroute, DNS lookups, docker containers and their logs, hardware info, temperatures, SMART disk health, logged-in users, failed SSH logins, package updates, and disk cleanup.
+description: Inspect and manage this Linux machine and its LAN (and, through remote-ssh, the same reports about another machine). Use for CPU, memory, disk or swap usage, "is the server ok", slow or busy system, top processes, kill a process, systemd services and their logs, journal errors, dmesg, listening ports, network interfaces, IP and MAC addresses, "what devices are on my network", LAN scan, Wi-Fi networks, open ports on a host, ping, traceroute, DNS lookups, docker containers and their logs, hardware info, temperatures, SMART disk health, logged-in users, failed SSH logins, package updates, and disk cleanup.
 metadata:
   {
     "openclaw":
@@ -19,6 +19,16 @@ One script answers almost every system question with short plain-text bullets. R
 ```bash
 python3 {baseDir}/scripts/sysadmin.py <command> [options]
 ```
+
+## Another machine
+
+The script reports on the machine it runs on, which is this VM. For the same question about another machine (a Pi, a server, a name or an IP address: "how is pi5 doing", "disk space on 192.168.1.50", "failed services on the NAS") use the remote-ssh skill, which runs this script there with Novee's own SSH key:
+
+```bash
+novee-ssh sysadmin USER@HOST <command> [options]
+```
+
+The commands and options are the ones below. One exact command that Chinmay wrote out ("run df -h on pi5") is `novee-ssh run USER@HOST "df -h"` instead. Never run `ssh` yourself and never ask for a password; read `skills/remote-ssh/SKILL.md` for what the answers mean (a machine that does not accept the key yet, an unknown name, and so on).
 
 ## Pick the command from the question
 

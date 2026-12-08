@@ -37,8 +37,10 @@ case "$host" in
             "cat missing") echo "nope" >&2; exit 1 ;;
             "cat big")  seq 500 ;;
             "true")     ;;
+            "python3 - "*) echo "remote: $cmd"; echo "script: $(cat)" ;;
             *)          echo "ran: $cmd" ;;
           esac ;;
+  bare)   case "$cmd" in "python3 - "*) echo "sh: 1: python3: not found" >&2; exit 127 ;; esac ;;
   ghost*) echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255 ;;
   down)   echo "ssh: connect to host down port 22: Connection refused" >&2; exit 255 ;;
   moved)  echo "Host key verification failed." >&2; exit 255 ;;
@@ -62,6 +64,10 @@ func newBench(t *testing.T) *bench {
 		notify:    func(text string) error { b.sent = append(b.sent, text); return b.sendErr },
 		now:       func() time.Time { return b.clock },
 		localUser: "novee",
+		sysadmin:  filepath.Join(dir, "sysadmin.py"),
+	}
+	if err := os.WriteFile(b.tool.sysadmin, []byte("print('the report')\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return b
 }
@@ -341,5 +347,61 @@ func TestLongOutputIsClipped(t *testing.T) {
 	long := strings.Repeat("x", 1000)
 	if got := clip(long); len(got) > clipWidth+40 || !strings.Contains(got, "600 more characters") {
 		t.Errorf("a long line was not cut: %d characters", len(got))
+	}
+}
+
+func TestSysadminRunsTheScriptOnTheOtherMachine(t *testing.T) {
+	b := newBench(t)
+	b.authorize(t)
+	for _, c := range []struct {
+		args []string
+		want string // the command line on the far side
+	}{
+		{[]string{"sysadmin", "chinmay@pi5", "overview"}, "python3 - 'overview'"},
+		{[]string{"sysadmin", "chinmay@pi5"}, "python3 - 'overview'"},
+		{[]string{"sysadmin", "chinmay@pi5", "services --failed"}, "python3 - 'services' '--failed'"},
+		{[]string{"sysadmin", "chinmay@pi5", "sysadmin.py", "disk", "--path", "/var"}, "python3 - 'disk' '--path' '/var'"},
+		{[]string{"sysadmin", "chinmay@pi5", "logs", "--grep", "it's; rm -rf /"}, `python3 - 'logs' '--grep' 'it'\''s; rm -rf /'`},
+		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234"}, "python3 - 'manage' 'kill' '1234'"},
+		{[]string{"sysadmin", "chinmay@pi5", "manage", "kill", "1234", "--yes"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
+		{[]string{"sysadmin", "--yes", "chinmay@pi5", "manage", "kill", "1234"}, "python3 - 'manage' 'kill' '1234' '--yes'"},
+		{[]string{"sysadmin", "chinmay@pi5", "cpu", "--yes"}, "python3 - 'cpu'"},
+	} {
+		code, out := b.do(c.args...)
+		if code != exitOK || !strings.Contains(out, "Verdict: OK. Ran `sysadmin ") {
+			t.Errorf("%v: code %d\n%s", c.args, code, out)
+		}
+		if !strings.Contains(out, "remote: "+c.want+"\n") {
+			t.Errorf("%v: want %q on the far side, got\n%s", c.args, c.want, out)
+		}
+		if !strings.Contains(out, "script: print('the report')") {
+			t.Errorf("%v: the script did not arrive as input\n%s", c.args, out)
+		}
+	}
+}
+
+func TestSysadminRefusals(t *testing.T) {
+	b := newBench(t)
+	b.authorize(t)
+	if code, out := b.do("sysadmin", "chinmay@pi5", "rm", "-rf", "/"); code != exitError || !strings.Contains(out, "is not a report") {
+		t.Errorf("an unknown report: code %d\n%s", code, out)
+	}
+	if data, _ := os.ReadFile(b.log); len(data) != 0 {
+		t.Errorf("an unknown report reached ssh: %s", data)
+	}
+	if code, out := b.do("sysadmin", "bare", "overview"); code != exitError || !strings.Contains(out, "has no python3") || !strings.Contains(out, "novee-ssh run bare") {
+		t.Errorf("no python3: code %d\n%s", code, out)
+	}
+	os.Remove(b.tool.sysadmin)
+	if code, out := b.do("sysadmin", "chinmay@pi5", "overview"); code != exitError || !strings.Contains(out, "could not be read") {
+		t.Errorf("no script: code %d\n%s", code, out)
+	}
+}
+
+func TestSysadminOffersTheKeyToo(t *testing.T) {
+	b := newBench(t)
+	code, out := b.do("sysadmin", "chinmay@pi5", "overview")
+	if code != exitError || !strings.Contains(out, "NO KEY LOGIN") || len(b.sent) != 1 {
+		t.Errorf("code %d, %d messages\n%s", code, len(b.sent), out)
 	}
 }
