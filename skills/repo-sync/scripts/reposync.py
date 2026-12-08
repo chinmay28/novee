@@ -27,6 +27,7 @@ BRANCH = os.environ.get("NOVEE_SYNC_BRANCH", "main")
 UPSTREAM = f"{REMOTE}/{BRANCH}"
 OPENCLAW_JSON = Path(os.environ.get("NOVEE_OPENCLAW_JSON") or Path.home() / ".openclaw/openclaw.json")
 PRIVATE_TERMS = Path(os.environ.get("NOVEE_PRIVATE_TERMS") or Path.home() / ".config/novee/private-terms.txt")
+PRIVATE_SKILLS = Path(os.environ.get("NOVEE_PRIVATE_SKILLS") or REPO / "private" / "skills")
 MAX_FILE = 2 * 1024 * 1024
 
 out_lines = []
@@ -182,8 +183,12 @@ def local_private_values():
         walk(json.loads(OPENCLAW_JSON.read_text()))
     except (OSError, ValueError):
         pass
-    try:
-        for line in PRIVATE_TERMS.read_text().splitlines():
+    def terms(path, why):
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            return
+        for line in lines:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -193,9 +198,19 @@ def local_private_values():
                 except re.error:
                     pass
             else:
-                literals[line] = "a term from the private list"
+                literals[line] = why
+
+    terms(PRIVATE_TERMS, "a term from the private list")
+    # A private skill is not to be known to the repository: not its name, and
+    # not the words it lists itself.
+    try:
+        private = sorted(d for d in PRIVATE_SKILLS.iterdir() if d.is_dir())
     except OSError:
-        pass
+        private = []
+    for d in private:
+        if len(d.name) >= 4:
+            literals[d.name] = "the name of a private skill"
+        terms(d / "private-terms.txt", "a term of a private skill")
     return literals, regexes
 
 

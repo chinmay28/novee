@@ -82,17 +82,6 @@ A short log of how Novee was built. Dates are 2026.
 - Three things were new. Uber signs in with a phone number and a code, with no password field to recognise the page by. A receipt is a document in a frame inside a pop-up, which the reader did not see and could not print whole. And Uber Cash is not only gift cards (card benefits fill it too), so unlike DoorDash credits it is reported but not priced.
 - Amazon was next and is not coming. During the sign-in it answered "Continued access by an unauthorized AI agent violates Amazon's Conditions of Use". The owner decided to leave it out, and the browser now refuses Amazon's addresses outright so that Novee does not wander in anyway.
 
-## November 21, evening: a torrent browser
-
-- The first skill Novee ever had fetched `.torrent` files from one site with a script of its own. It came back as `torrent-browse`, built on the browser: any site the owner names, signed in through the usual link, with the result table read by its shape instead of by site.
-- Asked "is it available yet on my tracker" before any site was set, the 9B model picked a well-known public site by itself and searched it. Setting the site is now the one command that needs the owner's approval.
-- It also reached for the tool under three different names in three runs. The names it tries now all work: `novee-browse` hands a command it does not know to a companion program, and the usual script path exists.
-- First real site, first real bug. The site answered an address it did not know with its front page, the five newest torrents there were taken for search results, and that address was remembered: every search returned the same five titles. A search address is now kept only if its results contain the words searched for, and a remembered one that stops doing so is dropped. The site's own search box, found on its Torrents page, is tried before any guess; a chat box is never typed into.
-- Asked to show the browser, Novee said it could not. `novee-browse live` sends the owner the same page he signs in on, to watch and to steer.
-- The files never arrived: OpenClaw sends images, documents and archives from disk but not a bare `.torrent` file, so every fetch ended "saved but not sent" and the model fell back on `ls`, `zip` and `tar`, each one an approval request. Files now always travel as a zip, and `send --last K` sends what was already fetched as one archive. Two fetches the model started at the same moment had also read each other's pages; commands now wait for one another.
-- "Part 3 is not available" was wrong: it was on the second page of the results. The tool read one page; it now follows the site's "Next" link through every page (ten at most), whatever the link is called after the word Next.
-- One part of a series did not exist in the quality asked for, and the model left it out of the zip. The owner's rule: take the best of the next quality down, as long as he is told. `--quality` now falls back that way with a `NOTE:`, and `parts NAME` picks one torrent per part of a series by that rule.
-
 ## November 24: PG&E bills
 
 - Novee learned to read PG&E energy statements: the electric and gas charges, a community provider's generation charges, the rates per kWh and per therm, what a home with solar took from and sent to the grid, and the net energy metering balance up to the true-up.
@@ -115,3 +104,10 @@ A short log of how Novee was built. Dates are 2026.
 - What Novee reached for is worth having: `novee-ssh sysadmin USER@HOST REPORT` runs the linux-sysadmin script on the other machine. The script is sent as the input of `python3` there, so nothing is installed and any machine with Python can be asked about its CPU, memory, disks, services, logs or containers in the same words as this VM. `manage` on the other machine follows the same rule as here: a plan without `--yes`, the owner's approval with it.
 - The shapes the model guessed, `sysadmin.py ssh USER@HOST COMMAND` and `sysadmin.py --host USER@HOST REPORT`, now hand over to `novee-ssh`.
 - Approval is for commands that disrupt, and the first day showed it asked for more: Novee put `--yes` on `df -h` out of habit, and the exec policy asks the owner about anything with `--yes`. On other machines the flag that asks is now `--approve`, which the tool names only when a command does more than look. A `--yes` there is read and dropped, and the policy lets it pass.
+
+## December 8, night: public and private skills
+
+- Until now every skill was in this repository, and the repository is public. The owner asked for a second kind: a private skill stays in the workspace, in `private/skills/`, a folder git does not look into. Nothing about it is kept here, not its code, not its name, not a rule that mentions it.
+- A skill is more than its folder: rules in `AGENTS.md`, entries in the exec policy, sometimes a timer. For a private skill each of those has a private place. Its rules go into `TOOLS.md`, which was never published; its policy entries sit in its own folder and are added to the repository's policy when the policy is applied; `config/private-skills.py apply` does both.
+- The check that runs before every push now also knows the names of the private skills, and any words they list, as things that must not be published.
+- One skill was made private that day, and with it went its section of this history.

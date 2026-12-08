@@ -76,7 +76,7 @@ On the VM: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/vbox-manage`, add the host to 
 
 ## 7. Exec approvals
 
-`config/exec-approvals.json` is the policy that lets Novee run skill scripts and read-only commands freely and asks the owner for everything else. Apply it with `openclaw approvals set --file config/exec-approvals.json`. It is not applied automatically by a pull, on purpose: a change to the repository must not be able to widen what the agent may run.
+`config/exec-approvals.json` is the policy that lets Novee run skill scripts and read-only commands freely and asks the owner for everything else. Apply it with `openclaw approvals set --file config/exec-approvals.json`, or with `python3 config/private-skills.py apply` when the workspace has private skills (section 11). It is not applied automatically by a pull, on purpose: a change to the repository must not be able to widen what the agent may run.
 
 ## 7. disk-health
 
@@ -163,32 +163,13 @@ ssh -X VM_ADDRESS novee-browse login https://www.costco.com/OrderStatusCmd
 
 Each site has its own profile, named after the site (`costco`, `amazon`), under `~/.local/share/novee/browser/`; treat that folder like a password. A profile can be open in one browser at a time.
 
-Read-only sites. On a site that holds the owner's money or records nothing may be changed, approval or not: Costco, DoorDash, Uber Eats and PG&E by name, and every site the owner has signed in to through a sign-in link (the profile gets a `novee-signed-in` mark when he taps Done). There every click, typing and choice of every command passes one check (`guard.ReadOnly`, hooked into the page layer, so the receipt, bill and torrent commands are under it too): links and buttons that only show something pass, as do search boxes, lists that filter, and the refusing button of a cookie notice; anything named like an action (pay, order, add, edit, rate, enroll, cancel ...), any form that is not a search and any other text field is refused, and `--yes` does not help. To let Novee act on a site after all, the owner writes its profile name on a line of `~/.config/novee/browse-writable`. The rule goes by names, like the rest of the guard: it is strict, not a proof.
+Read-only sites. On a site that holds the owner's money or records nothing may be changed, approval or not: Costco, DoorDash, Uber Eats and PG&E by name, and every site the owner has signed in to through a sign-in link (the profile gets a `novee-signed-in` mark when he taps Done). There every click, typing and choice of every command passes one check (`guard.ReadOnly`, hooked into the page layer, so the receipt and bill commands, and any tool built on the browser, are under it too): links and buttons that only show something pass, as do search boxes, lists that filter, and the refusing button of a cookie notice; anything named like an action (pay, order, add, edit, rate, enroll, cancel ...), any form that is not a search and any other text field is refused, and `--yes` does not help. To let Novee act on a site after all, the owner writes its profile name on a line of `~/.config/novee/browse-writable`. The rule goes by names, like the rest of the guard: it is strict, not a proof.
 
 What the guard does and does not do: it stops before clicks and form submissions whose label looks consequential and before typing into password or payment fields, and it refuses addresses on this machine or the home network. It judges by what the page says about an element, so it is a seat belt, not a guarantee; do not sign the browser in to a site where one wrong click would be costly. While a session is open, the browser's control port listens on 127.0.0.1, so any program running as the same user on the VM could drive it.
 
 Settings: `NOVEE_BROWSE_DIR` (session file, screenshots, saved pages; default `~/.local/share/novee/browse`), `NOVEE_BROWSE_IDLE_MINUTES`, `NOVEE_BROWSE_ALLOW_LAN=1`, `NOVEE_BROWSE_HEADLESS=1`, `NOVEE_BROWSE_VIEW_PORT`, `NOVEE_BROWSE_VIEW_HOST`, `NOVEE_BROWSE_NOTIFY_CMD` (a program that gets the sign-in message as its argument, instead of `openclaw message send`).
 
-## 10. torrent-browse
-
-A second Go program on the web-browse packages; build it after web-browse.
-
-```bash
-cd ~/.openclaw/workspace/skills/torrent-browse
-go test ./... && go build -o ~/.local/bin/novee-torrent ./cmd/novee-torrent
-cp ../../config/systemd/novee-torrent-watch.* ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now novee-torrent-watch.timer
-```
-
-Apply `config/exec-approvals.json` again (section 7). It lets Novee run every `novee-torrent` command except setting the site: `novee-torrent site https://ADDRESS` asks the owner in Telegram, because a small model left to itself once picked a site of its own. The owner names the site once; the address is kept in `~/.config/novee/torrent.json` on the VM and is not in the repository.
-
-It searches through the web-browse browser, so signing in is the same link as for any site. It reads a site's result table without being told the site: the rows that hold a link to a `.torrent` file, with the columns named from the header (words, single letters or the titles of little pictures); the first search finds the site's search box or tries the usual addresses and remembers what worked. A site with an unusual layout may need its search address put into `torrent.json` by hand (`"search": "/path?query={q}"`).
-
-Only `.torrent` files are fetched: what a site sends is kept only if it is a small bencoded torrent file, magnet links are not followed, and nothing here runs a torrent client. One file is sent as it is, several as one zip, 25 at most at a time. `watch add` keeps a search and the timer repeats it four times a day until it has a seeded result.
-
-Settings: `NOVEE_TORRENT_DIR` (config and data in one folder, for tests), `NOVEE_TORRENT_NOTIFY_CMD`.
-
-## 11. remote-ssh
+## 10. remote-ssh
 
 A Go program of its own (one dependency, `golang.org/x/crypto`, for writing the key file). It needs the OpenSSH client (`ssh`).
 
@@ -209,6 +190,28 @@ After a pull that brings a new Go skill, build it and apply the exec policy agai
 
 Settings: `NOVEE_SSH_DIR` (key and state in one folder, for tests), `NOVEE_SSH_SYSADMIN` (the sysadmin script to send), `NOVEE_SSH_BIN` (the ssh program), `NOVEE_SSH_NOTIFY_CMD` (a program that gets the message as its argument, instead of `openclaw message send`).
 
+## 11. Private skills
+
+A skill is public or private. Public is the default: the skill is a folder in `skills/` and goes to and from GitHub with everything else. A private skill is a folder in `private/skills/` of the workspace. The `.gitignore` is a whitelist and `private/` is not on it, so git never sees that folder: nothing in it is pushed, pulled, or overwritten by a pull, and the repository does not know which private skills a workspace has. Keep it that way: never name a private skill in a tracked file, a commit message or a test.
+
+What a private skill folder may hold, besides `SKILL.md` and its code:
+
+- `ROUTING.md`: the rules Novee follows for it, written like a block of `AGENTS.md`. They are copied into the workspace's `TOOLS.md` (never published), under "Private skills".
+- `exec-approvals.json`: a list of allowlist entries (`[{"pattern": ..., "argPattern": ...}]`) that are added to `config/exec-approvals.json` when the policy is applied. Skill scripts under `private/skills/NAME/scripts/*.py` are already covered by the repository's policy.
+- `browse-verbs.json`: `{"WORD": "NAME"}`; `novee-browse WORD ...` is then handed to the program `novee-NAME`, for a tool built on the browser.
+- `private-terms.txt`: words that must never appear in the repository, one per line (`re:` starts a pattern). The check before every push refuses them, together with the folder names of all private skills.
+- anything else it needs (systemd units, data); install those by hand.
+
+```bash
+python3 config/private-skills.py list     # the private skills here and what each brings
+python3 config/private-skills.py apply    # routing into TOOLS.md, exec policy = repository + private entries,
+                                          # browse verbs, and OpenClaw told to load private/skills
+```
+
+Run `apply` after adding or changing a private skill, and in place of `openclaw approvals set --file config/exec-approvals.json` whenever the policy is applied: the plain command would drop the private entries. Like the policy itself it is not run by a pull, and it is not a command Novee may run without approval.
+
+To make a public skill private: move its folder from `skills/` to `private/skills/`, move its block of `AGENTS.md` into `ROUTING.md`, its entries of `config/exec-approvals.json` into `exec-approvals.json`, remove every other mention (README, this file, HISTORY, tests), fix relative paths in its code, run `apply`, and commit the removal. The old commits still hold it; only rewriting the history takes it out of those. To make a private skill public, the same steps the other way.
+
 ## Tests
 
 ```bash
@@ -216,7 +219,6 @@ python3 skills/repo-sync/tests/test_reposync.py
 python3 skills/vbox-manage/tests/test_novee_vbox.py
 (cd skills/receipts && go test ./...)
 (cd skills/web-browse && go test ./...)
-(cd skills/torrent-browse && go test ./...)
 (cd skills/remote-ssh && go test ./...)
 ```
 

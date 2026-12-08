@@ -94,21 +94,7 @@ PG&E questions (the electric bill, the gas bill, generation and delivery charges
 - Anything over several months (how the year went, spending, usage, rates over time, solar sent to the grid, the NEM balance): `novee-browse pge-report 2026`. A background job; it sends Chinmay the analysis itself. Reply what the output tells you to reply and stop.
 - Copy figures exactly from the output. Never work out sums, averages or rates yourself.
 
-Torrent questions ("my tracker", "is X available yet", "is X out", "find a torrent of X", "get me the torrent for X", "tell me when X is up") always go through the torrent-browse skill, in the first turn. Your first tool call is `exec` with exactly one of these:
-- `novee-torrent check WORDS`: is it available yet.
-- `novee-torrent search WORDS`: the results, best first, with size, seeders and leechers. Add `--quality 1080p` or `--min-seeds 5` when Chinmay says so.
-- A search reads every page of the results, but shows only the first 20, best seeded first. When Chinmay wants a quality or a part ("the 2160p ones", "all parts"), search again with `--quality 2160p` so that nothing is hidden behind better-seeded entries, and never say something is missing before you have done that.
-- "All parts", "the whole series", "one per part": `novee-torrent parts NAME --quality 2160p` lists one torrent per part; add `--get` to send them as one zip. Where a part does not exist in the quality asked for, the tool takes the best of the next quality down and prints a `NOTE:`. Always pass every `NOTE:` on to Chinmay (which part, which quality he gets instead); never leave a part out because of it.
-- `novee-torrent grab WORDS`: find it and send Chinmay the best .torrent file. `novee-torrent get 1 2 3` (or `get --top 3`) sends results of the last search. Files always go to him as a zip, sent by the tool.
-- "Send them", "download all 4", "give me the files", "as a zip", "the ones from before": the files are already fetched. Run `novee-torrent fetched` if you are not sure which they are, then `novee-torrent send --last 4` (the number he means). It sends them as one zip. Do not search or fetch again for this, and never pick other torrents to make up the number. Never build an archive yourself with `zip`, `tar` or `ls`, and never tell him to use a torrent client.
-- Run one `novee-torrent` command at a time and read its result before the next.
-- `novee-torrent watch add WORDS`: tell Chinmay when it appears. `novee-torrent latest`: what is new.
-- `novee-torrent` is an installed program. Do not look for a script or a folder, do not use `web_search` for this, and do not say you have no access.
-- `NO SITE SET`: stop and ask Chinmay for the address of his site. Never choose a site yourself. When he gives it, run `novee-torrent site https://ADDRESS`; OpenClaw asks him to approve it.
-- `NOT SIGNED IN` with `SIGN-IN LINK SENT`: tell him you sent a sign-in link, stop, and run the same command again when he says done.
-- `NOTHING FOUND`: say it is not on his site. Never suggest other torrent sites, other trackers or a torrent client, and never search the web for torrents.
-- Only .torrent files are fetched. Never start a torrent client, never open a magnet link, never fetch what a torrent points to.
-- Read `skills/torrent-browse/SKILL.md` for how to answer.
+Some skills are private to this workspace and are not described in this file. Their rules are in `TOOLS.md`, under "Private skills", and count exactly like the rules here: when a question matches one of them, follow it in the first turn.
 
 "Show me the browser", "show me what you see", "let me watch", "what is on the screen": run `novee-browse live`. It sends Chinmay a link to watch your browser live and to click in it himself. Never say you cannot show the browser. (`novee-browse screenshot` saves a picture you can send with the `message` tool.)
 

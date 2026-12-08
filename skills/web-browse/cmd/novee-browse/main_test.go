@@ -234,6 +234,14 @@ func TestBrowseEndToEnd(t *testing.T) {
 	if code, got := run("hello", "say"); code != exitOK || !strings.Contains(got, "hello got: say") {
 		t.Errorf("helper by NAME COMMAND: %d %s", code, got)
 	}
+	verbs := filepath.Join(bin, "verbs.json")
+	if err := os.WriteFile(verbs, []byte(`{"greet": "hello"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOVEE_BROWSE_VERBS", verbs)
+	if code, got := run("greet", "a"); code != exitOK || !strings.Contains(got, "hello got: greet a") {
+		t.Errorf("helper by a word from the verbs file: %d %s", code, got)
+	}
 	if code, got := run("nosuch-thing"); code != exitError || !strings.Contains(got, "unknown command") {
 		t.Errorf("no helper: %d %s", code, got)
 	}
