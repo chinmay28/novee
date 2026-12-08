@@ -102,3 +102,9 @@ A short log of how Novee was built. Dates are 2026.
 ## November 24, later: read-only
 
 - With a utility account, two food delivery accounts and a shop account signed in, the owner asked for a hard rule: on anything personal or financial, Novee reads and nothing else. The approval step that used to stand before a risky click is gone there; such a click is refused. The check sits under every command, so the tools that fetch receipts and bills cannot do more than the model can.
+
+## December 8: other machines
+
+- Asked to log in to a Raspberry Pi on the LAN and run `ls`, Novee answered that it had no SSH credentials and that policy forbade it, without trying anything; asked what error it got, it went looking for a device pairing tool. There was nothing for it to try: `ssh` was not a command it may run, and no skill covered it.
+- `remote-ssh` is that skill: one program that logs in with a key of Novee's own and runs one command. It makes the key pair the first time it is needed. When a machine refuses the key, the program itself sends the owner the public key and the one line that adds it, and tells the model what to say; a 9B model is not left to copy a key by hand. Once the owner has added it, the same command works.
+- Commands that only look run at once. Anything else waits for the owner's approval, the same way as everywhere else. No password is ever asked for.

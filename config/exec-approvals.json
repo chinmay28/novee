@@ -281,6 +281,14 @@
      "argPattern": "^(search|check|grab|latest|send)( .*)?$"
     },
     {
+     "pattern": "novee-ssh",
+     "argPattern": "^(?!.*--yes).*$"
+    },
+    {
+     "pattern": "/home/chinmay/.local/bin/novee-ssh",
+     "argPattern": "^(?!.*--yes).*$"
+    },
+    {
      "pattern": "openclaw",
      "argPattern": "^(status|health|channels status|skills list|models list|config get|sessions list|--version|logs)( .*)?$"
     }
