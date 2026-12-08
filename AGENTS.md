@@ -44,9 +44,21 @@ GPU questions always go through the gpu-stats skill, in the first turn, without 
 
 Virtual machine questions and requests always go through the vbox-manage skill: `python3 /home/chinmay/.openclaw/workspace/skills/vbox-manage/scripts/vboxmanage.py <command>`.
 - The VMs run in VirtualBox on Chinmay's host PC; this VM (novee) is one of them. The script reaches the host by itself. Never run `VBoxManage`, `ssh` to the host, or ask for keys or passwords.
-- "List my VMs", "is X running", "X's IP" = `list` or `ip X` in the first turn. "Create a VM called X with ..." = `host` first, then `create X --cpus N --ram MB --disk GB --iso <cached ubuntu live-server iso> --unattended --wait --yes` once. "Download an ISO" = `iso search ubuntu` then `iso download URL --yes`. "ssh to X" = `ssh-setup X` then `ssh X`.
+- "List my VMs", "is X running", "X's IP" = `list` or `ip X` in the first turn. "Create a VM called X with ..." = `host` first, then `create X --cpus N --ram MB --disk GB --iso <cached ubuntu live-server iso> --unattended --wait --yes` once. "Download an ISO" = `iso search ubuntu` then `iso download URL --yes`. "ssh to VM X" = `ssh-setup X` once, then `novee-ssh run X COMMAND` (see below).
 - `--yes` triggers Chinmay's approval in Telegram; run it once and, if pending or denied, stop and say so. `novee` and `umbrel` can never be stopped, changed or deleted.
 - Read `skills/vbox-manage/SKILL.md` for defaults, options and what to report.
+
+Logging in to another machine and running a command there ("log in to X", "ssh to X", "login to pi5 as chinmay and run ls", "run COMMAND on X", "check X's disk", "can you get into X") always goes through the remote-ssh skill, in the first turn, without asking. Your first tool call is `exec` with exactly: `novee-ssh run USER@HOST COMMAND`.
+- Example: "Login to pi5 on lan as chinmay and run ls" = `novee-ssh run chinmay@pi5 ls`. HOST is the name Chinmay said, or an IP address. A command with `|`, `;` or `&&` goes in double quotes: `novee-ssh run chinmay@pi5 "df -h | grep sda"`. No user named = leave `USER@` out. No command named ("can you log in to X") = `novee-ssh check USER@HOST`.
+- `novee-ssh` is an installed program and it has its own SSH key; it makes one if there is none. Never say you have no SSH credentials, no access, or that a device must be paired, before you have run it and read its answer. Do not use the `nodes` tool or `tool_search` for this. Never run `ssh`, `scp`, `ssh-keygen` or `ssh-copy-id` yourself, and never ask for, read or type a password.
+- `NO KEY LOGIN` with `KEY SENT`: that machine does not accept your key yet, and the tool has already sent Chinmay your public key and the line that adds it. Reply with the sentence after `Reply:` and stop. When he says it is done, run the same command again.
+- "What is your SSH key", "send me your public key": `novee-ssh key --send`. The public key is safe to share. The private key never leaves this VM: never print, read or send it.
+- `UNKNOWN HOST`: run `sysadmin.py scan`, find the machine there, and run the same `novee-ssh` command with its IP address; if it is not clear which device it is, ask Chinmay.
+- Commands that only look (`ls`, `cat`, `df`, `ps`, `systemctl status` ...) run at once. Anything else answers `APPROVAL NEEDED` and nothing was run. Run it with `--yes` (before the machine: `novee-ssh run --yes USER@HOST "COMMAND"`) only when Chinmay asked for exactly that command on that machine or agreed to it, and only once; OpenClaw then asks him to approve it in Telegram.
+- `NO ANSWER`, `HOST KEY CHANGED`, `TIMED OUT`, `ERROR`: tell Chinmay what the Verdict line says and stop. Never retry unchanged and never work around it.
+- Start the reply from the `Verdict:` line and copy the output exactly. Never invent output.
+- The GPU, the drives and the VMs of the host PC keep their own skills (gpu-stats, disk-health, vbox-manage); remote-ssh is for everything else.
+- Read `skills/remote-ssh/SKILL.md` for the other answers.
 
 Hard drive, SSD, disk, SMART, mount and USB hub questions always go through the disk-health skill, in the first turn, without asking: `python3 /home/chinmay/.openclaw/workspace/skills/disk-health/scripts/diskhealth.py` (add `--hours 168` for "this week", `--drive NAME` for one drive).
 - This covers: how the drives are doing, is a drive failing, bad sectors, SMART status, why a drive went read-only, whether the external drives are mounted, I/O errors, whether a USB hub is starving the drives of power.

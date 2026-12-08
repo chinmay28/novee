@@ -188,6 +188,23 @@ Only `.torrent` files are fetched: what a site sends is kept only if it is a sma
 
 Settings: `NOVEE_TORRENT_DIR` (config and data in one folder, for tests), `NOVEE_TORRENT_NOTIFY_CMD`.
 
+## 11. remote-ssh
+
+A Go program of its own (one dependency, `golang.org/x/crypto`, for writing the key file). It needs the OpenSSH client (`ssh`).
+
+```bash
+cd ~/.openclaw/workspace/skills/remote-ssh
+go test ./... && go build -o ~/.local/bin/novee-ssh ./cmd/novee-ssh
+```
+
+Apply `config/exec-approvals.json` again (section 7). It lets Novee run every `novee-ssh` command without `--yes`; with `--yes` the owner is asked in Telegram first. The tool itself runs a command without `--yes` only if every command in it is on a short list of commands that read (`guard/guard.go`) and it has no redirection, substitution or background job; everything else answers `APPROVAL NEEDED`. Like the browser's guard the list goes by names: it is strict, not a proof.
+
+The key pair is `~/.ssh/novee` and `~/.ssh/novee.pub` (ed25519, no passphrase), made the first time it is needed and never replaced. `novee-ssh key` prints the public key. To let Novee in to a machine, add that line to `~/.ssh/authorized_keys` of the user there; when a login is refused the tool sends the owner the key and that line by itself (with `openclaw message send`, at most once in ten minutes for the same login). A key that should only read can be limited on the far side in the usual way (`restrict,from="VM_ADDRESS" ssh-ed25519 ...`).
+
+How it connects: the system's `ssh` with `BatchMode=yes`, so nothing is ever asked for; password and keyboard-interactive logins are off. The user's `~/.ssh/config` still applies, so `Host` entries written by vbox-manage work. A machine seen for the first time is trusted and remembered (`StrictHostKeyChecking=accept-new`); one whose key later changes is refused until the owner clears the entry with `ssh-keygen -R`. A one-word name that does not resolve is tried once more as `NAME.local`. There is no terminal and no input, and a run ends after 45 seconds unless `--timeout` says otherwise.
+
+Settings: `NOVEE_SSH_DIR` (key and state in one folder, for tests), `NOVEE_SSH_BIN` (the ssh program), `NOVEE_SSH_NOTIFY_CMD` (a program that gets the message as its argument, instead of `openclaw message send`).
+
 ## Tests
 
 ```bash
@@ -196,6 +213,7 @@ python3 skills/vbox-manage/tests/test_novee_vbox.py
 (cd skills/receipts && go test ./...)
 (cd skills/web-browse && go test ./...)
 (cd skills/torrent-browse && go test ./...)
+(cd skills/remote-ssh && go test ./...)
 ```
 
-The second file checks the host helper's argument handling, the `--yes` and protected-VM guards and the SSH config entries against a fake VirtualBox. The first runs every sync case (pull, push, merge, conflict, privacy block, failed push) against a throwaway local remote. The Go tests cover the receipt parser, the search and the store, and drive a real browser against a fake shop (sign-in missing, sign-in present, a field the shop rejects, expiry); that last test is skipped when no browser is installed. The web-browse tests cover the approval rules and run every command against a fake shop in a real browser, checking that an unapproved "Place order" click reaches nothing, and that a sign-in request sends the link to the owner and not to the model, refuses a wrong token, passes typing on to the page and stops working after Done. They run headless; `NOVEE_BROWSE_TEST_VIRTUAL=1 go test ./...` runs them on a virtual screen.
+The second file checks the host helper's argument handling, the `--yes` and protected-VM guards and the SSH config entries against a fake VirtualBox. The first runs every sync case (pull, push, merge, conflict, privacy block, failed push) against a throwaway local remote. The Go tests cover the receipt parser, the search and the store, and drive a real browser against a fake shop (sign-in missing, sign-in present, a field the shop rejects, expiry); that last test is skipped when no browser is installed. The web-browse tests cover the approval rules and run every command against a fake shop in a real browser, checking that an unapproved "Place order" click reaches nothing, and that a sign-in request sends the link to the owner and not to the model, refuses a wrong token, passes typing on to the page and stops working after Done. They run headless; `NOVEE_BROWSE_TEST_VIRTUAL=1 go test ./...` runs them on a virtual screen. The remote-ssh tests cover the reading of a machine's name, the list of read-only commands, the key file (which must parse as an OpenSSH key and never be replaced) and every outcome of a login against a stand-in for `ssh`: a first login that is refused, the key offered once, and the same command working after the key is added.
