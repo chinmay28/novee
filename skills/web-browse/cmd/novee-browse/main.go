@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -894,7 +895,7 @@ func (a *app) requestSignIn(site string, auto bool) error {
 // novee-browse finds tools built on it this way.
 func (a *app) helper(args []string) (int, bool) {
 	name, rest := args[0], args[1:]
-	if to, ok := companionVerbs[name]; ok { // a companion's own command, asked of this program
+	if to, ok := companionVerbs()[name]; ok { // a companion's own command, asked of this program
 		name, rest = to, args
 	} else if i := strings.Index(name, "-"); i > 0 {
 		name, rest = name[:i], append([]string{name[i+1:]}, rest...)
@@ -966,5 +967,18 @@ func (a *app) live(ctx context.Context, _ []string) (int, error) {
 }
 
 // companionVerbs are commands of companion programs that a model asks this
-// program for by their bare name.
-var companionVerbs = map[string]string{"search": "torrent", "check": "torrent", "grab": "torrent", "latest": "torrent", "send": "torrent"}
+// program for by their bare name: {"WORD": "NAME"} hands `novee-browse WORD ...`
+// to novee-NAME. Which companions there are is this machine's own business,
+// so the list is a file here (~/.config/novee/browse-verbs.json) and not code.
+func companionVerbs() map[string]string {
+	path := os.Getenv("NOVEE_BROWSE_VERBS")
+	if path == "" {
+		home, _ := os.UserHomeDir()
+		path = filepath.Join(home, ".config", "novee", "browse-verbs.json")
+	}
+	verbs := map[string]string{}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &verbs)
+	}
+	return verbs
+}

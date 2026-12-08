@@ -15,6 +15,8 @@
 !/config/
 !/avatars/
 
+# private/ (private skills, see docs/SETUP.md) is not on the list and must never be.
+
 # Never published, wherever they are
 __pycache__/
 *.pyc

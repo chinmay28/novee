@@ -195,6 +195,27 @@ def t_gitignore_private(w):
     check("ignored private files survive a pull", (w.ws / "private" / "USER.md").exists())
 
 
+def t_private_skills(w):
+    skill = w.ws / "private" / "skills" / "moonbase"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("a private skill\n")
+    (skill / "private-terms.txt").write_text("lunar\n")
+    (w.ws / "pub.md").write_text("public\n")
+    rc, out = w.run("sync")
+    check("a private skill is never pushed", rc == 0 and w.remote_file("pub.md") == "public\n"
+          and w.remote_file("private/skills/moonbase/SKILL.md") is None, out)
+    for name, body in {"name.md": "see the moonbase skill\n", "word.md": "a Lunar thing\n"}.items():
+        (w.ws / name).write_text(body)
+        rc, out = w.run("sync", "--auto")
+        check(f"a push that mentions a private skill is blocked ({name})", rc == 2 and "PUSH BLOCKED" in out
+              and w.remote_file(name) is None and "moonbase" not in out and "unar" not in out, out)
+        (w.ws / name).unlink()
+    (w.other / "AGENTS.md").write_text("changed\n")
+    w.commit_other("x")
+    w.run("pull")
+    check("a private skill survives a pull", (skill / "SKILL.md").exists())
+
+
 def t_push_failure_keeps_edits(w):
     (w.ws / "keep.md").write_text("keep me\n")
     hook = w.remote / "hooks" / "pre-receive"
@@ -233,7 +254,7 @@ def t_offline(w):
 
 
 for t in (t_pull_clean, t_push, t_merge_no_conflict, t_conflict_repo_wins, t_conflict_on_pull_only,
-          t_untracked_collision, t_delete_vs_modify, t_privacy_block, t_gitignore_private,
+          t_untracked_collision, t_delete_vs_modify, t_privacy_block, t_gitignore_private, t_private_skills,
           t_push_failure_keeps_edits, t_local_commits, t_offline):
     test(t)
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
