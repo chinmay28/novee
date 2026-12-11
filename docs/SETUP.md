@@ -15,6 +15,13 @@ cp examples/USER.example.md USER.md          # then edit; same for TOOLS and IDE
 
 Reading needs no credentials because the repository is public.
 
+OpenClaw puts `AGENTS.md` into every conversation, but only its first 20,000 characters by default; the rest is cut off without a word to the model (the gateway log says `workspace bootstrap file AGENTS.md is ... chars (limit 20000); truncating`). `AGENTS.md` is longer than that, and the rules that get cut are the ones at its end, so raise the limit:
+
+```bash
+openclaw config set agents.defaults.bootstrapMaxChars 30000 --strict-json
+wc -c AGENTS.md          # keep this below the limit when adding rules
+```
+
 ## 2. Push access
 
 Pushing uses a deploy key that is valid for this one repository only.
