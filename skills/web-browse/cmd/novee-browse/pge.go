@@ -371,7 +371,7 @@ func pgeKept(match func(time.Time) bool, what string, now time.Time) (time.Time,
 	names, _ := filepath.Glob(filepath.Join(pgeDir(), "*.txt"))
 	var newest, hit time.Time
 	for _, n := range names {
-		d, err := time.Parse("2006-01-02", strings.TrimSuffix(filepath.Base(n), ".txt"))
+		d, err := time.ParseInLocation("2006-01-02", strings.TrimSuffix(filepath.Base(n), ".txt"), now.Location())
 		if err != nil {
 			continue
 		}
