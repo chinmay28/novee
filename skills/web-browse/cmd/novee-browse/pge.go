@@ -386,7 +386,7 @@ func pgeKept(match func(time.Time) bool, what string, now time.Time) (time.Time,
 		return hit, false
 	}
 	exact := strings.Contains(what, "/") // a day or a month of a year
-	fresh := hit.Equal(newest) && now.Sub(hit) < 27*24*time.Hour
+	fresh := hit.Equal(newest) && now.Sub(hit) < 28*24*time.Hour
 	return hit, exact || fresh
 }
 
