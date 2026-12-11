@@ -156,6 +156,9 @@ func (a *app) run(args []string) int {
 		"pge-bill": a.pgeBill, "pge-bills": a.pgeBills, "pge-report": a.pgeReport,
 		"ubereats-receipt": a.ubereatsReceipt, "ubereats-receipts": a.ubereatsReceipts, "ubereats-year-pdf": a.ubereatsYearPDF, "ubereats-spending": a.ubereatsSpending,
 	}
+	if _, known := cmds[args[0]]; !known {
+		args = append([]string{alias(args[0])}, args[1:]...)
+	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
 		if code, ran := a.helper(args); ran {
@@ -189,6 +192,46 @@ func (a *app) run(args []string) int {
 		}
 	}
 	return code
+}
+
+// alias turns a command name a small model guesses into the real one:
+// "pge-reports" is pge-report, "costco-year-pdfs" is costco-year-pdf,
+// "pge-statements" is pge-bills, "login-link" is login-request.
+func alias(name string) string {
+	switch name {
+	case "login-link", "signin-link", "sign-in-link", "signin", "sign-in", "resend-link", "send-link", "link":
+		return "login-request"
+	}
+	shop, verb, ok := strings.Cut(name, "-")
+	if !ok {
+		return name
+	}
+	switch verb {
+	case "reports", "analysis", "summary", "breakdown":
+		verb = "report"
+	case "year-pdfs", "yearly-pdf", "year-pdf-all":
+		verb = "year-pdf"
+	case "spendings", "spend":
+		verb = "spending"
+	case "statement", "invoice":
+		verb = "bill"
+	case "statements", "invoices":
+		verb = "bills"
+	case "order":
+		verb = "receipt"
+	case "orders":
+		verb = "receipts"
+	}
+	if shop != "pge" && (verb == "bill" || verb == "bills") {
+		verb = strings.Replace(verb, "bill", "receipt", 1)
+	}
+	if shop == "pge" && (verb == "receipt" || verb == "receipts") {
+		verb = strings.Replace(verb, "receipt", "bill", 1)
+	}
+	if shop == "pge" && verb == "spending" {
+		verb = "report"
+	}
+	return shop + "-" + verb
 }
 
 // parse lets flags appear before, between or after the positional arguments.
@@ -814,8 +857,10 @@ func viewerMain(site string) int {
 // link to this browser. The link goes to the owner directly, not through the
 // model, so it cannot be mangled or leaked on the way.
 func (a *app) loginRequest(ctx context.Context, args []string) (int, error) {
-	if len(args) != 0 {
-		return exitError, errors.New("usage: login-request (first `open` the page that asks for the password)")
+	// A link is live: Chinmay asked for it again. No page is needed for that,
+	// and whatever the model added after the command (the site's name) is ignored.
+	if in, ok := viewer.Current(); ok && !strings.HasPrefix(in.Site, "live:") {
+		return exitOK, a.requestSignIn(in.Site, false)
 	}
 	var site string
 	if code, err := a.withPage(func(p *page.Page) (int, error) {
@@ -823,12 +868,20 @@ func (a *app) loginRequest(ctx context.Context, args []string) (int, error) {
 		site = session.SiteProfile(u)
 		return exitOK, err
 	}); err != nil {
+		if errors.Is(err, errNoSession) {
+			err = errors.New("no page is open, so there is nothing to sign in to. Run the command for what Chinmay asked (for example `novee-browse pge-bills 2026`); it sends the sign-in link itself when the site needs one")
+		}
 		return code, err
 	}
 	return exitOK, a.requestSignIn(site, false)
 }
 
 const maxAutoRequests = 3 // sign-in links sent without being asked, per hour
+
+const (
+	resendAfter = 2 * time.Minute // a link older than this is sent again when a command meets the sign-in page again
+	freshBelow  = 5 * time.Minute // a link with less time left than this is replaced by a new one
+)
 
 // recentRequests counts the sign-in links sent in the last hour, adding one if add is set.
 func recentRequests(add bool) int {
@@ -852,9 +905,27 @@ func recentRequests(add bool) int {
 func (a *app) requestSignIn(site string, auto bool) error {
 	const after = "Now reply to Chinmay: \"I sent you a sign-in link for %s. Open it, sign in, tap Done, then tell me.\" Then stop and wait. When he says he is done, run: novee-browse snapshot\n"
 	if in, ok := viewer.Current(); ok {
-		fmt.Fprintf(a.out, "SIGN-IN LINK ALREADY SENT to Chinmay %d minutes ago and still valid. Do not send another.\n"+after,
-			int(time.Since(in.Started).Minutes()), site)
-		return nil
+		age, left := time.Since(in.Started), time.Until(in.Until)
+		switch {
+		case auto && (age < resendAfter || recentRequests(false) >= maxAutoRequests):
+			// Nobody asked, and the message with the link is recent enough to be found.
+			fmt.Fprintf(a.out, "SIGN-IN LINK ALREADY SENT to Chinmay %d minutes ago and still valid for %d minutes. If he asks for the link again, run: novee-browse login-request\n"+after,
+				int(age.Minutes()), int(left.Minutes()), site)
+			return nil
+		case left < freshBelow:
+			viewer.Stop() // about to run out: a new link, below
+		default:
+			// The same link once more, as a new message at the end of the chat.
+			text := fmt.Sprintf("Here is the sign-in link for %s again.\nOpen this on your home network: %s\nSign in there (tick \"keep me signed in\"), tap Done, then tell Novee. The link works for %d more minutes.",
+				site, in.Link(), int(left.Minutes()))
+			if err := notifyOwner(text); err != nil {
+				fmt.Fprintf(a.out, "SIGN-IN LINK (send this to Chinmay exactly as written, on its own line):\n%s\n", in.Link())
+				return nil
+			}
+			recentRequests(true)
+			fmt.Fprintf(a.out, "SIGN-IN LINK SENT AGAIN to Chinmay just now, in a separate message (valid %d more minutes).\n"+after, int(left.Minutes()), site)
+			return nil
+		}
 	}
 	if auto && recentRequests(false) >= maxAutoRequests {
 		fmt.Fprintf(a.out, "No new sign-in link was sent: %d were sent in the last hour. Tell Chinmay the site is still not signed in and ask if he wants another link; if yes, run: novee-browse login-request\n", maxAutoRequests)

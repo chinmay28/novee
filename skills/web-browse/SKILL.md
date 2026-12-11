@@ -58,7 +58,7 @@ Run one command at a time. Never guess a number; if the thing you want is not li
 - `select N TEXT`: choose an option in drop-down list N, for example `select 48 Last 3 Months`.
 - `download N`: click a Download button or link and keep the file; the output has `File: PATH`.
 - `screenshot`, `pdf`: save what is shown; the output has `File: PATH`. Send that file with the `message` tool.
-- `login-request`: send Chinmay a new link to this browser so he signs in himself. No arguments. The first link is sent automatically when a page asks for a password.
+- `login-request`: send Chinmay the link to this browser so he signs in himself, or send it again when he asks for it. No arguments. The first link is sent automatically when a page asks for a password.
 - `live`: send Chinmay a link to watch this browser as it is and to click in it himself. Use it when he asks to see the browser or doubts what you report.
 - `status`, `close`: is a browser open; close it when the task is finished.
 
@@ -70,7 +70,7 @@ Run one command at a time. Never guess a number; if the thing you want is not li
 - Never buy, order, pay, cancel, delete, send or change account settings unless Chinmay asked for exactly that in this conversation.
 - `REFUSED`: do not try another way. Passwords and card numbers are never typed.
 - `NOTE: this page asks you to sign in` followed by `SIGN-IN LINK SENT`: the site is not signed in, and the tool has already messaged Chinmay a link to sign in himself. You do not see the link and must not ask for it. Reply: "I sent you a sign-in link for SITE. Open it, sign in, tap Done, then tell me." Then stop and wait. When he says he is done, run `novee-browse snapshot` and continue the task he asked for. Never ask for the password or a verification code.
-- `SIGN-IN LINK ALREADY SENT`, or `the page was NOT loaded again`: Chinmay has a link and may be signing in right now. Do not open the site again and do not send another link; remind him of the one he has and wait.
+- `SIGN-IN LINK ALREADY SENT`, or `the page was NOT loaded again`: Chinmay has a link and may be signing in right now. Do not open the site again; remind him of the link and wait. When he asks where the link is or asks for it again, run `novee-browse login-request`: it sends the link again as a new message (`SIGN-IN LINK SENT AGAIN`), or a new link when the old one is about to run out.
 - `the sign-in page of this site stays empty`: the site is refusing the browser for now. Tell Chinmay that and stop.
 - `No new sign-in link was sent`: too many were sent already. Tell Chinmay and ask; only if he wants one, run `novee-browse login-request`.
 - Say that a link was sent only when the output says `SIGN-IN LINK SENT`.

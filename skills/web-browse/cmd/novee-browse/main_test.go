@@ -649,8 +649,13 @@ func TestBrowseEndToEnd(t *testing.T) {
 	if code, got = run("open", srv.URL+"/signin"); code != exitOK || !strings.Contains(got, "NOT loaded again") || !strings.Contains(got, `value="me@example.com"`) {
 		t.Errorf("open during a sign-in must leave the page alone: %d %s", code, got)
 	}
-	if code, got = run("login-request"); code != exitOK || !strings.Contains(got, "ALREADY SENT") {
-		t.Errorf("a second request must not send a second link: %d %s", code, got)
+	// Asked for again, the same link goes out once more; no second viewer is started.
+	live, _ := viewer.Current()
+	if code, got = run("login-request", "example"); code != exitOK || !(strings.Contains(got, "SENT AGAIN") || strings.Contains(got, live.Link())) {
+		t.Errorf("a second request must send the same link again: %d %s", code, got)
+	}
+	if now, ok := viewer.Current(); !ok || now.Token != live.Token {
+		t.Errorf("a second request must keep the live link")
 	}
 	if st := do(`{"type":"done"}`); st != 200 {
 		t.Errorf("done: %d", st)
@@ -686,4 +691,16 @@ func TestBrowseEndToEnd(t *testing.T) {
 	}
 	_, got = run("status")
 	wants(got, "No browser is open.")
+}
+
+func TestAlias(t *testing.T) {
+	for in, want := range map[string]string{
+		"pge-reports": "pge-report", "pge-statements": "pge-bills", "pge-spending": "pge-report", "pge-receipt": "pge-bill",
+		"costco-year-pdfs": "costco-year-pdf", "doordash-orders": "doordash-receipts", "ubereats-bill": "ubereats-receipt",
+		"login-link": "login-request", "pge-bills": "pge-bills", "open": "open", "costco-receipt": "costco-receipt",
+	} {
+		if got := alias(in); got != want {
+			t.Errorf("alias(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

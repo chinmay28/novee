@@ -250,11 +250,11 @@
     },
     {
      "pattern": "novee-browse",
-     "argPattern": "^(?!.*--yes)(open|snapshot|read|find|scroll|back|click|type|select|screenshot|pdf|status|close|login-request|live|show|watch|download|(costco|doordash|ubereats)-(receipts?|year-pdf|spending)|pge-(bills?|report))( .*)?$"
+     "argPattern": "^(?!.*--yes)(|help|--help|-h|open|snapshot|read|find|scroll|back|click|type|select|screenshot|pdf|status|close|login-request|login-link|signin-link|sign-in-link|resend-link|send-link|live|show|watch|download|(costco|doordash|ubereats)-(receipts?|orders?|bills?|year-pdfs?|spendings?)|pge-(bills?|statements?|receipts?|invoices?|reports?|analysis|summary|breakdown|spending))( .*)?$"
     },
     {
      "pattern": "/home/chinmay/.local/bin/novee-browse",
-     "argPattern": "^(?!.*--yes)(open|snapshot|read|find|scroll|back|click|type|select|screenshot|pdf|status|close|login-request|live|show|watch|download|(costco|doordash|ubereats)-(receipts?|year-pdf|spending)|pge-(bills?|report))( .*)?$"
+     "argPattern": "^(?!.*--yes)(|help|--help|-h|open|snapshot|read|find|scroll|back|click|type|select|screenshot|pdf|status|close|login-request|login-link|signin-link|sign-in-link|resend-link|send-link|live|show|watch|download|(costco|doordash|ubereats)-(receipts?|orders?|bills?|year-pdfs?|spendings?)|pge-(bills?|statements?|receipts?|invoices?|reports?|analysis|summary|breakdown|spending))( .*)?$"
     },
     {
      "pattern": "python3",
