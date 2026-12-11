@@ -418,6 +418,14 @@ func RunKeeper(profile string, port int, mode string, idle time.Duration) error 
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 
+	// Before any command reaches the browser, it gets back the session cookies
+	// it had when this profile last ran.
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if _, err := targets(port); err == nil {
+			restoreSessionCookies(profile, port)
+			break
+		}
+	}
 	data, _ := json.Marshal(Info{Port: port, Keeper: os.Getpid(), Profile: profile, Mode: mode})
 	if err := os.WriteFile(file(), data, 0o600); err != nil {
 		_ = cmd.Process.Kill()
@@ -429,6 +437,7 @@ func RunKeeper(profile string, port int, mode string, idle time.Duration) error 
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	saved := time.Now()
 	for {
 		select {
 		case err := <-exited:
@@ -437,9 +446,14 @@ func RunKeeper(profile string, port int, mode string, idle time.Duration) error 
 		case <-tick.C:
 			st, err := os.Stat(file())
 			if err == nil && time.Since(st.ModTime()) < idle {
+				if saved.Before(st.ModTime()) || time.Since(saved) > 5*time.Minute { // a command ran since
+					saveSessionCookies(profile, port)
+					saved = time.Now()
+				}
 				continue
 			}
 		}
+		saveSessionCookies(profile, port)
 		// SIGTERM lets Chromium save its cookies before it goes.
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {

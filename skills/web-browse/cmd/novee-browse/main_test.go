@@ -494,16 +494,16 @@ func TestBrowseEndToEnd(t *testing.T) {
 	t.Setenv("NOVEE_PDFTOTEXT", fakeText)
 	_, got = run("pge-bills")
 	wants(got, "Verdict: 3 PG&E statements dated "+fmt.Sprint(now.Year()), "- 11/10/"+fmt.Sprint(now.Year())+": $190.00", "- 04/10/"+fmt.Sprint(now.Year())+": $-180.00")
+	// The ways a model asks for the newest statement all reach it.
+	for _, args := range [][]string{{"pge-bill", "last", fmt.Sprint(now.Year()), "--no-send"}, {"pge-bill", "--no-send"}, {"pge-bill", "latest", "pdf", "--no-send"}, {"pge-bill", "november", fmt.Sprint(now.Year()), "--no-send"}} {
+		_, got = run(args...)
+		wants(got, "Verdict: FOUND. PG&E statement of 11/10/"+fmt.Sprint(now.Year()), "File: ")
+	}
 	_, got = run("pge-bill", "04/"+fmt.Sprint(now.Year()), "--no-send")
 	wants(got, "Verdict: FOUND. PG&E statement of 04/10/"+fmt.Sprint(now.Year()), "Electric, PG&E charges: $20.00", "Gas 10/01 to 10/30 (30 days): $150.00 for 50 therms",
 		"Tier 1 Usage: 10.0 therms at $2.00/therm = $20.00", "NOT sent", "File: ")
 	if in, ok := session.Current(); ok && len(session.Tabs(in)) != 1 {
 		t.Errorf("the tab the PDF opened in must be closed again: %v", session.Tabs(in))
-	}
-	// The ways a model asks for the newest statement all reach it.
-	for _, args := range [][]string{{"pge-bill", "last", fmt.Sprint(now.Year()), "--no-send"}, {"pge-bill", "--no-send"}, {"pge-bill", "latest", "pdf", "--no-send"}, {"pge-bill", "november", fmt.Sprint(now.Year()), "--no-send"}} {
-		_, got = run(args...)
-		wants(got, "Verdict: FOUND. PG&E statement of 11/10/"+fmt.Sprint(now.Year()), "File: ")
 	}
 	// On PG&E's own pages the model is pointed at the commands.
 	_, got = run("snapshot")
@@ -738,5 +738,37 @@ func TestPGEWhich(t *testing.T) {
 	}
 	if _, _, ok := pgeWhich([]string{"garbage"}); ok {
 		t.Errorf("an unknown word must be refused")
+	}
+}
+
+func TestPGEKept(t *testing.T) {
+	t.Setenv("NOVEE_BROWSE_DIR", t.TempDir())
+	if err := os.MkdirAll(pgeDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"2030-03-09", "2030-04-10"} {
+		os.WriteFile(filepath.Join(pgeDir(), d+".txt"), []byte("x"), 0o600)
+	}
+	at := func(y, m, d int) time.Time { return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		args string
+		now  time.Time
+		want string // "" = PG&E must be asked
+	}{
+		{"last", at(2030, 4, 20), "2030-04-10"},
+		{"last", at(2030, 5, 20), ""}, // a newer statement may exist by now
+		{"03/2030", at(2031, 1, 1), "2030-03-09"},
+		{"last 2030", at(2030, 4, 20), "2030-04-10"},
+		{"05/2030", at(2030, 5, 20), ""},
+	} {
+		match, what, _ := pgeWhich(strings.Fields(c.args))
+		d, ok := pgeKept(match, what, c.now)
+		got := ""
+		if ok {
+			got = d.Format("2006-01-02")
+		}
+		if got != c.want {
+			t.Errorf("pgeKept(%q at %s) = %q, want %q", c.args, c.now.Format("2006-01-02"), got, c.want)
+		}
 	}
 }

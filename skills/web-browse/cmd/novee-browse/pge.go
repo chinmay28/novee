@@ -363,6 +363,33 @@ func (a *app) pgeYearPDF(ctx context.Context, args []string) (int, error) {
 	return exitOK, nil
 }
 
+// pgeKept finds the statement asked for among those kept here, when the
+// answer cannot have changed at PG&E since: a given day or month that is
+// kept, or "the newest" while the newest kept one is younger than the
+// shortest time between two statements.
+func pgeKept(match func(time.Time) bool, what string, now time.Time) (time.Time, bool) {
+	names, _ := filepath.Glob(filepath.Join(pgeDir(), "*.txt"))
+	var newest, hit time.Time
+	for _, n := range names {
+		d, err := time.Parse("2006-01-02", strings.TrimSuffix(filepath.Base(n), ".txt"))
+		if err != nil {
+			continue
+		}
+		if d.After(newest) {
+			newest = d
+		}
+		if match(d) && d.After(hit) {
+			hit = d
+		}
+	}
+	if hit.IsZero() {
+		return hit, false
+	}
+	exact := strings.Contains(what, "/") // a day or a month of a year
+	fresh := hit.Equal(newest) && now.Sub(hit) < 27*24*time.Hour
+	return hit, exact || fresh
+}
+
 // pgeBill fetches one statement, prints what it says and sends the PDF.
 func (a *app) pgeBill(ctx context.Context, args []string) (int, error) {
 	const usage = "usage: pge-bill last  or  pge-bill last 2025 (the newest of a year)  or  pge-bill MM/DD/YYYY (the statement date; a month like 11/2026 works too)"
@@ -382,22 +409,32 @@ func (a *app) pgeBill(ctx context.Context, args []string) (int, error) {
 	var bill pge.Bill
 	path := ""
 	found := false
-	ok, code, err := a.pgeWalk(ctx, func(e pgeEntry, fetch func() ([]byte, error)) (bool, error) {
-		if !match(e.Date) {
-			return false, nil
+	// A statement never changes, so one that was fetched before is sent from
+	// the copy kept here: no sign-in is needed for it.
+	if d, isKept := pgeKept(match, what, time.Now()); isKept {
+		if b, p, have := pgeLoad(d); have {
+			bill, path, found = b, p, true
 		}
-		found = true
-		if b, p, ok := pgeLoad(e.Date); ok {
-			bill, path = b, p
-			return true, nil
-		}
-		data, err := fetch()
-		if err != nil {
+	}
+	ok, code, err := true, exitOK, error(nil)
+	if !found {
+		ok, code, err = a.pgeWalk(ctx, func(e pgeEntry, fetch func() ([]byte, error)) (bool, error) {
+			if !match(e.Date) {
+				return false, nil
+			}
+			found = true
+			if b, p, ok := pgeLoad(e.Date); ok {
+				bill, path = b, p
+				return true, nil
+			}
+			data, err := fetch()
+			if err != nil {
+				return true, err
+			}
+			bill, path, err = pgeKeep(ctx, e.Date, data)
 			return true, err
-		}
-		bill, path, err = pgeKeep(ctx, e.Date, data)
-		return true, err
-	})
+		})
+	}
 	if !ok {
 		return code, err
 	}
