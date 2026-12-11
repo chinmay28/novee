@@ -500,6 +500,16 @@ func TestBrowseEndToEnd(t *testing.T) {
 	if in, ok := session.Current(); ok && len(session.Tabs(in)) != 1 {
 		t.Errorf("the tab the PDF opened in must be closed again: %v", session.Tabs(in))
 	}
+	// The ways a model asks for the newest statement all reach it.
+	for _, args := range [][]string{{"pge-bill", "last", fmt.Sprint(now.Year()), "--no-send"}, {"pge-bill", "--no-send"}, {"pge-bill", "latest", "pdf", "--no-send"}, {"pge-bill", "november", fmt.Sprint(now.Year()), "--no-send"}} {
+		_, got = run(args...)
+		wants(got, "Verdict: FOUND. PG&E statement of 11/10/"+fmt.Sprint(now.Year()), "File: ")
+	}
+	// On PG&E's own pages the model is pointed at the commands.
+	_, got = run("snapshot")
+	if strings.Contains(srv.URL, "pge.com") {
+		wants(got, "novee-browse pge-bill last")
+	}
 	if _, err := exec.LookPath("gs"); err == nil {
 		pgeSent := filepath.Join(t.TempDir(), "pgesent")
 		if err := os.WriteFile(sendFile, []byte("#!/bin/sh\necho \"$1|$2\" >> "+pgeSent+"\n"), 0o700); err != nil {
@@ -702,5 +712,31 @@ func TestAlias(t *testing.T) {
 		if got := alias(in); got != want {
 			t.Errorf("alias(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestPGEWhich(t *testing.T) {
+	d := func(y, m, day int) time.Time { return time.Date(y, time.Month(m), day, 0, 0, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		args string
+		yes  time.Time
+		no   time.Time
+	}{
+		{"last", d(2031, 5, 9), time.Time{}},
+		{"last 2030", d(2030, 5, 9), d(2031, 5, 9)},
+		{"2030", d(2030, 1, 9), d(2029, 1, 9)},
+		{"03/2030", d(2030, 3, 9), d(2030, 4, 9)},
+		{"03/09/2030", d(2030, 3, 9), d(2030, 3, 10)},
+		{"2030-03", d(2030, 3, 9), d(2031, 3, 9)},
+		{"march 2030 pdf", d(2030, 3, 9), d(2030, 5, 9)},
+		{"the latest bill", d(2031, 5, 9), time.Time{}},
+	} {
+		match, _, ok := pgeWhich(strings.Fields(c.args))
+		if !ok || !match(c.yes) || (!c.no.IsZero() && match(c.no)) {
+			t.Errorf("pgeWhich(%q): ok=%v", c.args, ok)
+		}
+	}
+	if _, _, ok := pgeWhich([]string{"garbage"}); ok {
+		t.Errorf("an unknown word must be refused")
 	}
 }

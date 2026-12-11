@@ -244,13 +244,128 @@ func (a *app) pgeBills(ctx context.Context, args []string) (int, error) {
 	for _, e := range got {
 		fmt.Fprintf(a.out, "- %s: %s\n", e.Date.Format("01/02/2006"), e.Amount)
 	}
-	fmt.Fprintf(a.out, "One bill in full: novee-browse pge-bill MM/DD/YYYY. The year analysed: novee-browse pge-report %d\n", year)
+	fmt.Fprintf(a.out, "One bill in full, with its PDF sent to Chinmay: novee-browse pge-bill MM/DD/YYYY (the newest: pge-bill last). All of them as one PDF: novee-browse pge-year-pdf %d. The year analysed: novee-browse pge-report %d\n", year, year)
+	return exitOK, nil
+}
+
+var pgeMonths = map[string]time.Month{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
+// pgeWhich reads which statement is asked for, the way a model may put it:
+// nothing or "last" (the newest), "last 2025" or "2025" (the newest of that
+// year), a date, a month ("11/2026", "2026-11", "november 2026", "nov").
+// Words that say nothing about the date ("pdf", "bill", "the") are skipped.
+func pgeWhich(args []string) (match func(time.Time) bool, what string, ok bool) {
+	year, month, day := 0, time.Month(0), 0
+	for _, x := range args {
+		x = strings.ToLower(strings.Trim(x, ",.\"'"))
+		if d, err := time.Parse("01/02/2006", x); err == nil {
+			year, month, day = d.Year(), d.Month(), d.Day()
+		} else if d, err := time.Parse("1/2/2006", x); err == nil {
+			year, month, day = d.Year(), d.Month(), d.Day()
+		} else if d, err := time.Parse("2006-01-02", x); err == nil {
+			year, month, day = d.Year(), d.Month(), d.Day()
+		} else if d, err := time.Parse("01/2006", x); err == nil {
+			year, month = d.Year(), d.Month()
+		} else if d, err := time.Parse("1/2006", x); err == nil {
+			year, month = d.Year(), d.Month()
+		} else if d, err := time.Parse("2006-01", x); err == nil {
+			year, month = d.Year(), d.Month()
+		} else if n, err := strconv.Atoi(x); err == nil && n >= 2000 && n <= 2100 {
+			year = n
+		} else if m, isMonth := pgeMonths[x[:min(3, len(x))]]; isMonth && len(x) >= 3 && strings.HasPrefix(time.Month(m).String(), strings.ToUpper(x[:1])+x[1:]) {
+			month = m
+		} else {
+			switch x {
+			case "", "last", "latest", "newest", "recent", "current", "pdf", "bill", "bills", "statement", "the", "for", "of", "from", "in", "my", "download", "send", "year", "month":
+			default:
+				return nil, "", false
+			}
+		}
+	}
+	switch {
+	case day != 0:
+		d := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+		return func(x time.Time) bool { return x.Year() == year && x.Month() == month && x.Day() == day }, d.Format("01/02/2006"), true
+	case month != 0 && year != 0:
+		return func(x time.Time) bool { return x.Year() == year && x.Month() == month }, fmt.Sprintf("%02d/%d", int(month), year), true
+	case month != 0: // the newest statement of that month, whatever the year
+		return func(x time.Time) bool { return x.Month() == month }, month.String(), true
+	case year != 0:
+		return func(x time.Time) bool { return x.Year() == year }, strconv.Itoa(year), true
+	}
+	return func(time.Time) bool { return true }, "any date", true
+}
+
+// pgeYearPDF sends the statements of a year as one PDF, oldest first.
+func (a *app) pgeYearPDF(ctx context.Context, args []string) (int, error) {
+	const usage = "usage: pge-year-pdf YEAR, for example: pge-year-pdf 2026"
+	noSend := false
+	var pos []string
+	for _, x := range args {
+		if x == "--no-send" {
+			noSend = true
+		} else if !strings.EqualFold(x, "all") && !strings.EqualFold(x, "pdf") {
+			pos = append(pos, x)
+		}
+	}
+	year, err := yearArg(pos, usage)
+	if err != nil {
+		return exitError, err
+	}
+	if job, ok := currentJob(); ok {
+		fmt.Fprintf(a.out, "BUSY: a background job is using the browser (%s). Chinmay gets its result in the chat when it is done. Run this again after that.\n", job.describe())
+		return exitError, nil
+	}
+	var paths []string
+	var dates []time.Time
+	ok, code, err := a.pgeWalk(ctx, func(e pgeEntry, fetch func() ([]byte, error)) (bool, error) {
+		if e.Date.Year() < year {
+			return true, nil
+		}
+		if e.Date.Year() > year {
+			return false, nil
+		}
+		_, p, have := pgeLoad(e.Date)
+		if !have {
+			data, err := fetch()
+			if err != nil {
+				return true, err
+			}
+			if _, p, err = pgeKeep(ctx, e.Date, data); err != nil {
+				return true, err
+			}
+		}
+		paths, dates = append([]string{p}, paths...), append([]time.Time{e.Date}, dates...)
+		return false, nil
+	})
+	if !ok {
+		return code, err
+	}
+	if len(paths) == 0 {
+		fmt.Fprintf(a.out, "Verdict: PG&E's billing history has no statements dated %d.\n", year)
+		return exitOK, nil
+	}
+	dir := filepath.Join(outDir(), "pge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return exitError, err
+	}
+	out := filepath.Join(dir, fmt.Sprintf("PGE-statements-%d.pdf", year))
+	if err := mergePDFs(ctx, out, paths); err != nil {
+		return exitError, err
+	}
+	fmt.Fprintf(a.out, "Verdict: %d PG&E statements of %d joined into one PDF, %s to %s.\n", len(paths), year, dates[0].Format("01/02/2006"), dates[len(dates)-1].Format("01/02/2006"))
+	caption := fmt.Sprintf("PG&E statements of %d: %d in one PDF, %s to %s", year, len(paths), dates[0].Format("01/02/2006"), dates[len(dates)-1].Format("01/02/2006"))
+	if noSend || notifyOwnerFile(caption, out) != nil {
+		fmt.Fprintf(a.out, "The PDF was saved but NOT sent. Send it to Chinmay with the message tool.\nFile: %s\n", out)
+		return exitOK, nil
+	}
+	fmt.Fprintln(a.out, "PDF SENT to Chinmay in a separate message. Tell him it is in the chat. Run no more commands.")
 	return exitOK, nil
 }
 
 // pgeBill fetches one statement, prints what it says and sends the PDF.
 func (a *app) pgeBill(ctx context.Context, args []string) (int, error) {
-	const usage = "usage: pge-bill last  or  pge-bill MM/DD/YYYY (the statement date; a month like 11/2026 works too)"
+	const usage = "usage: pge-bill last  or  pge-bill last 2025 (the newest of a year)  or  pge-bill MM/DD/YYYY (the statement date; a month like 11/2026 works too)"
 	noSend := false
 	var pos []string
 	for _, x := range args {
@@ -260,18 +375,9 @@ func (a *app) pgeBill(ctx context.Context, args []string) (int, error) {
 			pos = append(pos, x)
 		}
 	}
-	if len(pos) != 1 {
+	match, what, okArgs := pgeWhich(pos)
+	if !okArgs {
 		return exitError, errors.New(usage)
-	}
-	match := func(d time.Time) bool { return true } // "last": the newest
-	if !strings.EqualFold(pos[0], "last") && !strings.EqualFold(pos[0], "latest") {
-		if d, err := time.Parse("01/02/2006", pos[0]); err == nil {
-			match = func(x time.Time) bool { return x.Equal(d) }
-		} else if m, err := time.Parse("01/2006", pos[0]); err == nil {
-			match = func(x time.Time) bool { return x.Year() == m.Year() && x.Month() == m.Month() }
-		} else {
-			return exitError, errors.New(usage)
-		}
 	}
 	var bill pge.Bill
 	path := ""
@@ -296,7 +402,7 @@ func (a *app) pgeBill(ctx context.Context, args []string) (int, error) {
 		return code, err
 	}
 	if !found {
-		fmt.Fprintf(a.out, "Verdict: NOT FOUND. PG&E's billing history has no statement for %s. For the dates that exist run: novee-browse pge-bills\n", pos[0])
+		fmt.Fprintf(a.out, "Verdict: NOT FOUND. PG&E's billing history has no statement for %s. For the dates that exist run: novee-browse pge-bills\n", what)
 		return exitOK, nil
 	}
 	fmt.Fprintln(a.out, "Verdict: FOUND. "+strings.Join(pgeBillLines(bill), "\n"))

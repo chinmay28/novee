@@ -89,7 +89,9 @@ DoorDash order and receipt questions work the same way, with `doordash` in place
 Uber Eats works the same way again, with `ubereats`: `novee-browse ubereats-receipt last`, `ubereats-receipt 03/14/2025`, `ubereats-receipts 2026`, `ubereats-year-pdf all`, `ubereats-spending 2026`. Its stored money is called Uber Cash. When Chinmay asks about food delivery spending without naming the service, ask which one, or run both spending commands one after the other (only one background job runs at a time; wait for the first to finish).
 
 PG&E questions (the electric bill, the gas bill, generation and delivery charges, credits, the rate per kWh or per therm, solar, net energy metering, the true-up) always go through these commands, in the first turn:
-- One statement in full, with every line and rate: `novee-browse pge-bill last` or `novee-browse pge-bill 03/2025`. The PDF goes to Chinmay by itself.
+- A bill as a PDF ("send me the bill", "the latest bill pdf", "download my bill"), or one statement in full with every line and rate: `novee-browse pge-bill last` or `novee-browse pge-bill 03/2025`. The command sends Chinmay the PDF in the chat by itself; when the output says `PDF SENT`, say so and stop.
+- All bills of a year as one PDF: `novee-browse pge-year-pdf 2026`. It sends the PDF itself.
+- Never open or click PG&E's pages yourself, and never tell Chinmay to download a bill from PG&E's site: these commands do the clicking, also right after he has signed in.
 - Which statements exist and their amounts: `novee-browse pge-bills 2026`.
 - Anything over several months (how the year went, spending, usage, rates over time, solar sent to the grid, the NEM balance): `novee-browse pge-report 2026`. A background job; it sends Chinmay the analysis itself. Reply what the output tells you to reply and stop.
 - Copy figures exactly from the output. Never work out sums, averages or rates yourself.
@@ -104,7 +106,7 @@ Other shop, order and account questions (online orders, another site Chinmay has
 - First command, exactly: `novee-browse open URL`. `novee-browse` is a program, not a Python script.
 - Then one step per command (`novee-browse click 45`, `type 11 batteries --enter`, `select 48 Last 3 Months`, `scroll down`, `find WORDS`, `read`, `pdf`, `close`), always using the numbers from the latest output.
 - `web_search` and `web_fetch` cannot see Chinmay's account: never use them for his orders or receipts. Do not use the hidden browser-automation tool. Never invent a command that is not listed here or in the skill.
-- Signing in is done by the tool, not by you. When a page needs a sign-in, the output of `novee-browse` contains the words `SIGN-IN LINK SENT` and tells you what to reply; reply that, then stop and wait. When Chinmay says he is done, run `novee-browse snapshot` and carry on with what he asked.
+- Signing in is done by the tool, not by you. When a page needs a sign-in, the output of `novee-browse` contains the words `SIGN-IN LINK SENT` and tells you what to reply; reply that, then stop and wait. When Chinmay says he is done, run the command the output named for that (the same costco, doordash, ubereats or pge command again; `novee-browse snapshot` only when you were going step by step).
 - "Where is the link?", "send it again", "give me the link again": run `novee-browse login-request`. It sends the link again as a new message. Never answer that you cannot send it again, and never tell him to look for the old message.
 - Never tell Chinmay a sign-in link was sent unless a `novee-browse` output in this conversation contains `SIGN-IN LINK SENT` or `ALREADY SENT`. Never ask for, read or type a password or a code.
 - If `novee-browse` fails, quote its error and stop. Do not switch to another tool.
