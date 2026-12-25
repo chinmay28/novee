@@ -439,7 +439,7 @@ func TestBrowseEndToEnd(t *testing.T) {
 			"• 10/05/2026 online order: DoorDash Two $50 eGift Cards, 2 x $40.00 = $80.00",
 			"• 11/19/2026 NORTHTOWN: MOVIEHOUSE (item 777), $45.00 (probably a gift card",
 			"• 11/19/2026 NORTHTOWN: DOORDASH GC (item 555), $40.00 (= two $50 cards)",
-			"• 2026 total: 3, $165.00", "Total: 3 gift card lines, $165.00 together."} {
+			"• 2026 total: 3, $165.00", "Total: 3 gift card purchases, $165.00 together."} {
 			if !strings.Contains(string(sent), w) {
 				t.Errorf("the gift card answer lacks %q:\n%s\njob log:\n%s", w, sent, joblog)
 			}
@@ -449,13 +449,13 @@ func TestBrowseEndToEnd(t *testing.T) {
 		}
 		_ = os.Remove(sentLog)
 		code, got = run("costco-find", "paper", "towel", "2026")
-		wants(got, "Verdict: 2 lines, $4.00 together.", "• 11/12/2026 NORTHTOWN: PAPER TOWEL (item 123456), -$12.00 (on a return receipt)",
-			"• 11/19/2026 NORTHTOWN: PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "SENT to Chinmay", "Run no more commands")
+		wants(got, "Verdict: 2 purchases, $4.00 together.", "• 11/12/2026 NORTHTOWN: PAPER TOWEL (item 123456), -$12.00 (on a return receipt)",
+			"• 11/19/2026 NORTHTOWN: PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "SENT to Chinmay", "Now reply to Chinmay: \"I checked every Costco receipt and online order (6 warehouse receipts and 4 online orders, 01/03/2026 to 11/19/2026): 2 purchases, $4.00 together.", "Run no more commands")
 		if sent, _ = os.ReadFile(sentLog); code != exitOK || !strings.Contains(string(sent), "Costco purchases matching \"paper towel\" in 2026") {
 			t.Errorf("the owner must get the answer itself: %d %q", code, sent)
 		}
 		_, got = run("costco-search", "61.00", "$8.00", "--no-send")
-		wants(got, "• 11/19/2026 NORTHTOWN: the whole receipt comes to $61.00", "PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "Verdict: 1 line, $16.00 together", "NOT sent")
+		wants(got, "• 11/19/2026 NORTHTOWN: the whole receipt comes to $61.00", "PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "Verdict: 1 purchase, $16.00 together", "NOT sent")
 		_, got = run("costco-find", "caviar", "--no-send")
 		wants(got, "Verdict: nothing found in 9 warehouse receipts and 5 online orders")
 		if code, _ = run("costco-find"); code != exitError {

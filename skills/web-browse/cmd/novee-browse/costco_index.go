@@ -677,9 +677,9 @@ func (idx *costcoIndex) answer(q costcoQuery) (full, short string) {
 			}
 		}
 		closeYear()
-		what := "lines"
+		what := "purchases"
 		if q.Cards {
-			what = "gift card lines"
+			what = "gift card purchases"
 		}
 		if counted == 1 {
 			what = strings.TrimSuffix(what, "s")
@@ -782,7 +782,7 @@ func (a *app) costcoReply(idx *costcoIndex, q costcoQuery, noSend bool) (int, er
 		fmt.Fprintln(a.out, "This answer was NOT sent to Chinmay. Send him the text between the two marker lines exactly as it is, every line. Do not add up amounts yourself, do not leave lines out and do not open receipts. Run no more commands.")
 		return exitOK, nil
 	}
-	fmt.Fprintln(a.out, "This complete answer was SENT to Chinmay in a separate message. Now tell him in one or two sentences what the Verdict line says and that the full list is in the chat. Do not repeat the list, do not add up amounts yourself and do not open receipts: every receipt was already read. Run no more commands.")
+	fmt.Fprintf(a.out, "This complete answer was SENT to Chinmay in a separate message.\nNow reply to Chinmay: \"I checked every Costco receipt and online order (%s): %s. The full list with dates and prices is in the message above.\" Then stop. Do not repeat the list, do not add up amounts yourself and do not open receipts: every receipt was already read. Run no more commands. For another question about what was bought, run novee-browse costco-find or novee-browse costco-gift-cards again.\n", idx.span(q.Year), short)
 	return exitOK, nil
 }
 
