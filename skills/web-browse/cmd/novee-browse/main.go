@@ -53,8 +53,15 @@ Session:
 Costco receipts (does the clicking itself; needs Chinmay signed in):
   costco-receipt last [YEAR]   the newest warehouse receipt of the year: its text,
                                and the PDF sent to Chinmay
-  costco-receipt MM/DD/YYYY    the receipt of that day
+  costco-receipt MM/DD/YYYY [#N]  the receipt of that day (#2: the second one of that day)
   costco-receipts [YEAR]       the dates and totals of the year's receipts
+  costco-gift-cards [YEAR]     EVERY gift card bought, warehouse and online, with dates,
+                               prices and totals, from all receipts; the answer is sent
+                               to Chinmay
+  costco-find WORDS|AMOUNTS [YEAR]  every purchase of an item or at a price, from ALL
+                               receipts and online orders: costco-find doordash,
+                               costco-find 24.99 49.98 2026, costco-find olive oil 2025.
+                               Never open receipts one by one to search them
   costco-year-pdf all | YEAR   ONE PDF per calendar year with every original receipt
                                (warehouse and online), sent to Chinmay when ready;
                                runs in the background. Also: status, stop
@@ -153,6 +160,7 @@ func (a *app) run(args []string) int {
 		"status": a.status, "close": a.closeSession, "login": a.login, "login-request": a.loginRequest, "live": a.live, "show": a.live, "watch": a.live,
 		"download":       a.download,
 		"costco-receipt": a.costcoReceipt, "costco-receipts": a.costcoReceipts, "costco-year-pdf": a.costcoYearPDF,
+		"costco-find": a.costcoFind, "costco-gift-cards": a.costcoGiftCardsCmd,
 		"doordash-receipt": a.doordashReceipt, "doordash-receipts": a.doordashReceipts, "doordash-year-pdf": a.doordashYearPDF, "doordash-spending": a.doordashSpending,
 		"pge-bill": a.pgeBill, "pge-bills": a.pgeBills, "pge-report": a.pgeReport, "pge-year-pdf": a.pgeYearPDF,
 		"ubereats-receipt": a.ubereatsReceipt, "ubereats-receipts": a.ubereatsReceipts, "ubereats-year-pdf": a.ubereatsYearPDF, "ubereats-spending": a.ubereatsSpending,
@@ -168,7 +176,7 @@ func (a *app) run(args []string) int {
 		fmt.Fprintf(a.out, "ERROR: unknown command %q. Run novee-browse without arguments for the list.\n", args[0])
 		return exitError
 	}
-	if job, ok := currentJob(); ok && args[0] != "status" && (!strings.HasSuffix(args[0], "-year-pdf") || args[0] == "pge-year-pdf") && !strings.HasSuffix(args[0], "-spending") && args[0] != "pge-report" {
+	if job, ok := currentJob(); ok && args[0] != "status" && (!strings.HasSuffix(args[0], "-year-pdf") || args[0] == "pge-year-pdf") && !strings.HasSuffix(args[0], "-spending") && args[0] != "pge-report" && args[0] != "costco-find" && args[0] != "costco-gift-cards" {
 		// The job is clicking through the same page.
 		fmt.Fprintf(a.out, "BUSY: a background job is using the browser (%s). Chinmay gets its result in the chat when it is done. Do not run browser commands until then; to check: novee-browse %s-year-pdf status\n", job.describe(), job.Store)
 		return exitError
@@ -210,6 +218,14 @@ func alias(name string) string {
 	shop, verb, ok := strings.Cut(name, "-")
 	if !ok {
 		return name
+	}
+	if shop == "costco" {
+		switch verb {
+		case "search", "items", "item", "purchases", "purchase", "lookup", "find-item", "find-items", "grep":
+			return "costco-find"
+		case "gift-card", "giftcards", "giftcard", "gift", "cards", "gc", "find-gift-cards":
+			return "costco-gift-cards"
+		}
 	}
 	switch verb {
 	case "reports", "analysis", "summary", "breakdown":

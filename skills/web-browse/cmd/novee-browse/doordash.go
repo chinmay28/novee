@@ -125,40 +125,96 @@ func (a *app) ddList(ctx context.Context, since int) ([]ddOrder, bool, int, erro
 				break
 			}
 		}
-		same := 0
-		for round := 0; round < 400 && ctx.Err() == nil; round++ {
-			s, err := p.Snapshot(ctx)
-			if err != nil {
-				return exitError, err
-			}
-			got, err := ddParse(s, time.Now())
-			if err != nil {
-				return exitError, err
-			}
-			if len(got) == len(orders) {
-				if same++; same >= 3 { // nothing more loads
-					break
-				}
-			} else {
-				same = 0
-			}
-			orders = got
-			if n := len(orders); n > 0 && since > 0 && orders[n-1].Day.Year() < since {
-				break
-			}
-			session.Touch()
-			if more, ok := named(s, "button", "Load More"); ok {
-				if err := p.Click(ctx, more.Ref); err != nil {
+		for attempt := 0; ; attempt++ {
+			same := 0
+			orders = nil
+			for round := 0; round < 400 && ctx.Err() == nil; round++ {
+				s, err := p.Snapshot(ctx)
+				if err != nil {
 					return exitError, err
 				}
-			} else if err := p.Scroll(ctx, "bottom"); err != nil {
+				got, err := ddParse(s, time.Now())
+				if err != nil {
+					return exitError, err
+				}
+				if len(got) == len(orders) {
+					// The next part of the list can take seconds to arrive: a list that
+					// stood still for two seconds was once taken for the whole history.
+					// Nine rounds are about eight seconds.
+					if same++; same >= 9 {
+						break
+					}
+				} else {
+					same = 0
+				}
+				orders = got
+				if n := len(orders); n > 0 && since > 0 && orders[n-1].Day.Year() < since {
+					break
+				}
+				session.Touch()
+				if more, ok := named(s, "button", "Load More"); ok {
+					if err := p.Click(ctx, more.Ref); err != nil {
+						return exitError, err
+					}
+					time.Sleep(800 * time.Millisecond)
+				} else {
+					if same%3 == 2 { // a nudge: lists that load on scrolling want to see the page move
+						_ = p.ScrollBy(ctx, -1)
+					}
+					if err := p.Scroll(ctx, "bottom"); err != nil { // waits a moment itself
+						return exitError, err
+					}
+				}
+			}
+			err := listFloor("doordash", since, orders)
+			if err == nil {
+				return exitOK, nil
+			}
+			if attempt >= 1 || ctx.Err() != nil {
 				return exitError, err
 			}
-			time.Sleep(700 * time.Millisecond)
+			if err := p.Reload(ctx); err != nil { // once more from the top
+				return exitError, err
+			}
+			for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(time.Second) {
+				if s, err := p.Snapshot(ctx); err == nil && strings.Contains(s.Text, "View Receipt") {
+					break
+				}
+			}
 		}
-		return exitOK, nil
 	})
 	return orders, err == nil, code, err
+}
+
+// listFloor notices an order history that did not load to its end. An order
+// never leaves the history, so a year can only have as many orders as the
+// last time or more; fewer means the list stopped early, and a report from
+// it would be wrong without saying so. The counts are kept per shop.
+func listFloor(shop string, since int, orders []ddOrder) error {
+	path := filepath.Join(session.Dir(), shop+"-list.json")
+	floor := map[string]int{}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &floor)
+	}
+	now := map[string]int{}
+	for _, o := range orders {
+		now[strconv.Itoa(o.Day.Year())]++
+	}
+	for y, n := range floor {
+		// Years before since are cut short on purpose.
+		if year, _ := strconv.Atoi(y); year >= since && now[y] < n {
+			return fmt.Errorf("the %s order history did not load to its end: it showed %d orders of %s, and there are at least %d. Run the same command again", storeName[shop], now[y], y, n)
+		}
+	}
+	for y, n := range now {
+		if year, _ := strconv.Atoi(y); year >= since && n > floor[y] {
+			floor[y] = n
+		}
+	}
+	if data, err := json.Marshal(floor); err == nil {
+		_ = os.WriteFile(path, data, 0o600)
+	}
+	return nil
 }
 
 // ddFetch opens an order's own page and returns its exact time, its text and

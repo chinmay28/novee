@@ -86,11 +86,16 @@ Do not click through Costco's receipt pages yourself. These commands do it:
 
 - `novee-browse costco-receipt last 2025`: the newest warehouse receipt of that year. Without a year: of this year.
 - `novee-browse costco-receipt 03/14/2025`: the receipt of that day.
+- `novee-browse costco-receipt 03/14/2025 #2`: the second receipt of a day that has several (the output of the first lists them).
 - `novee-browse costco-receipts 2025`: every warehouse receipt of the year, with date, warehouse and total.
+- `novee-browse costco-gift-cards` (or `costco-gift-cards 2026`): every gift card bought at Costco, in the warehouse and online, with date, price and totals.
+- `novee-browse costco-find WORDS or AMOUNTS [YEAR]`: every purchase of an item, or at a price, in ALL receipts and online orders. `costco-find olive oil`, `costco-find fan 2026`, `costco-find 24.99 49.98 2026` (either amount). Words must all be in the item's name as the receipt prints it (names are abbreviated: try one short word); an amount matches the price of one, the amount of a line, or the total of a whole receipt.
+
+`costco-gift-cards` and `costco-find` answer from every receipt, not from a sample. The tool keeps the text of each receipt it has read. The first time it must open them all, which takes about 15 minutes: the output says `STARTED a background job`, and the job sends Chinmay the complete answer itself. After that only new receipts are read and the answer comes back at once, with a `Verdict:` line and the full list; the list is also sent to Chinmay by the tool (`SENT to Chinmay`), so reply with the Verdict in a sentence or two and do not retype the list. Totals are worked out by the tool: never add up yourself. A line `Check:` at the end names a receipt that could not be read; pass it on.
 
 - `novee-browse costco-year-pdf all` (or `costco-year-pdf 2025`, or `costco-year-pdf 2024 2025`): ONE PDF per calendar year holding every original receipt of that year, warehouse receipts and online orders, oldest first. Use it for "consolidated receipts", "all my receipts", "merge the receipts by year". It starts a background job (about 5 minutes per year) that sends Chinmay the finished PDFs itself; nothing else is sent. `costco-year-pdf status` says how far it is, `costco-year-pdf stop` ends it.
 
-Never loop over `costco-receipt` to collect many receipts: each run sends Chinmay a message. That is what `costco-year-pdf` is for.
+Never loop over `costco-receipt`, neither to collect receipts nor to search them: each run sends Chinmay a message, and a few receipts are not all receipts. Collecting is what `costco-year-pdf` is for; searching is what `costco-find` and `costco-gift-cards` are for.
 
 `costco-receipt` prints the receipt text and sends Chinmay the PDF itself. How to answer:
 
@@ -99,7 +104,8 @@ Never loop over `costco-receipt` to collect many receipts: each run sends Chinma
 - `Verdict: NOT FOUND`: say so, and offer the list (`costco-receipts YEAR`).
 - `STARTED a background job`: reply what the output says and stop. `BUSY` or `ALREADY RUNNING`: the job is still working; say so and run nothing else until Chinmay asks.
 - `SIGN-IN LINK SENT`: Costco is not signed in; see the rule below. When Chinmay says he is done, run the same costco command again.
-- For "did I buy X" or "how much was X", get the receipts with these commands and read the item lines; receipt names are abbreviated (KS = Kirkland Signature).
+- For "did I buy X", "when did I buy X" or "how much was X": `novee-browse costco-find X`. Receipt names are abbreviated (KS = Kirkland Signature), so search for one short word.
+- On a receipt, `2 @ 24.99` is the quantity and unit price of the item on the NEXT line; it is not an item. `costco-receipt` prints an `Items` list that has this worked out: use it.
 
 ## DoorDash receipts: the same, with `doordash`
 

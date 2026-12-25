@@ -242,6 +242,8 @@ type ledger struct {
 	Balance   float64 // on the payment page now; negative if it could not be read
 	Costco    []costcoCards
 	CostcoErr string
+	// CostcoUnknown names what the Costco check could not count.
+	CostcoUnknown []string
 }
 
 func (a *app) runShopSpending(ctx context.Context, sh *shop, job *yearJob, want map[int]bool) error {
@@ -352,11 +354,11 @@ func (a *app) runShopSpending(ctx context.Context, sh *shop, job *yearJob, want 
 	// DoorDash gift cards bought at Costco are where the credits come from.
 	job.Phase = "checking Costco for gift cards"
 	job.save()
-	if cards, err := a.costcoGiftCards(ctx, sh.card); err != nil {
+	if cards, unknown, err := a.costcoGiftCards(ctx, sh.card); err != nil {
 		led.CostcoErr = err.Error()
 		fmt.Fprintln(a.out, "Costco check:", err)
 	} else {
-		led.Costco = cards
+		led.Costco, led.CostcoUnknown = cards, unknown
 	}
 
 	for i, j := 0, len(led.BackNotes)-1; i < j; i, j = i+1, j-1 { // oldest first, like everything else
@@ -551,16 +553,16 @@ func spendingReport(sh *shop, year int, spends []spend, unread, cancelled []stri
 	case led.CostcoErr != "":
 		fmt.Fprintf(b, "\n⚠️ %s gift cards bought at Costco could not be checked: %s\n", sh.cardName, led.CostcoErr)
 	case len(led.Costco) == 0:
-		fmt.Fprintf(b, "\nCostco's online orders show no %s gift cards.\n", sh.cardName)
+		fmt.Fprintf(b, "\nCostco's warehouse receipts and online orders show no %s gift cards.\n", sh.cardName)
 	default:
 		var yr, total struct {
 			n          int
 			face, paid float64
 		}
 		before := 0.0
-		fmt.Fprintln(b, "\n"+sh.cardName+" gift cards bought at Costco\n(every online order Costco still lists)")
+		fmt.Fprintln(b, "\n"+sh.cardName+" gift cards bought at Costco\n(every warehouse receipt and online order Costco still lists; cancelled orders left out)")
 		for _, c := range led.Costco {
-			fmt.Fprintf(b, "• %s: %d x $%.0f for %s\n", c.When.Format("01/02/2006"), c.Cards, c.Each, usd(c.Paid))
+			fmt.Fprintf(b, "• %s %s: %d x $%.0f for %s\n", c.When.Format("01/02/2006"), c.Where, c.Cards, c.Each, usd(c.Paid))
 			total.n += c.Cards
 			total.face += c.Face
 			total.paid += c.Paid
@@ -584,6 +586,9 @@ func spendingReport(sh *shop, year int, spends []spend, unread, cancelled []stri
 			}
 		}
 	}
+	for _, u := range led.CostcoUnknown {
+		fmt.Fprintf(b, "⚠️ Not counted: %s\n", u)
+	}
 	fmt.Fprint(b, "\n"+sh.history)
 	return []string{monthsMsg, strings.TrimSpace(b.String())}
 }
@@ -591,6 +596,7 @@ func spendingReport(sh *shop, year int, spends []spend, unread, cancelled []stri
 // costcoCards is one Costco online order of DoorDash gift cards.
 type costcoCards struct {
 	Order string
+	Where string // "online" or "warehouse"
 	When  time.Time
 	Cards int
 	Each  float64 // the value of one card
@@ -601,125 +607,99 @@ type costcoCards struct {
 var (
 	cardPack = regexp.MustCompile(`(?i)\b(one|two|three|four|five|six|eight|ten|\d+)\s+\$(\d+)`)
 	oneCard  = regexp.MustCompile(`\$(\d+)`)
-	quantity = regexp.MustCompile(`Quantity\s+(\d+)`)
 	numWords = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10}
 )
 
-// costcoDoordashCards finds the DoorDash gift cards among all the Costco
-// online orders the site still lists (about three years) and reads each
-// order's page for how many were bought and at what price.
-func (a *app) costcoGiftCards(ctx context.Context, card string) ([]costcoCards, error) {
+// costcoGiftCards finds the gift cards of a brand ("doordash", "uber") among
+// EVERY Costco purchase the site lists: online orders, where the name says
+// how many cards of what value a pack holds, and warehouse receipts, which
+// only print an abbreviation and a price. A warehouse card is counted when
+// its price is that of an online pack of the brand; cancelled orders and
+// returns are not counted. unknown names warehouse cards whose value the
+// receipts cannot tell.
+func (a *app) costcoGiftCards(ctx context.Context, card string) (cards []costcoCards, unknown []string, err error) {
 	real := a.out
 	a.out = &strings.Builder{} // a sign-in request here is not the owner's business in the middle of this report
 	ok, _, err := a.costcoWarehouse(ctx)
 	a.out = real
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !ok {
-		return nil, errors.New("Costco is not signed in")
+		return nil, nil, errors.New("Costco is not signed in")
 	}
-	type order struct {
-		Num  string
-		When time.Time
-		Paid float64
+	idx := loadCostcoIndex()
+	if err := a.costcoSync(ctx, idx, idx.needsFull(), nil); err != nil {
+		return nil, nil, err
 	}
-	var orders []order
-	var cards []costcoCards
-	_, err = a.withPage(func(p *page.Page) (int, error) {
-		s, err := p.Snapshot(ctx)
-		if err != nil {
-			return exitError, err
+	cards, unknown = costcoCardsOf(idx.docs(), card)
+	for _, n := range idx.notes() {
+		unknown = append(unknown, "not read: "+n)
+	}
+	return cards, unknown, nil
+}
+
+// costcoCardsOf is costcoGiftCards on receipts already read.
+func costcoCardsOf(docs []costcoDoc, card string) (cards []costcoCards, unknown []string) {
+	type pack struct {
+		unit, each float64
+		per        int
+	}
+	var packs []pack
+	ours := func(name string) bool { return strings.Contains(strings.ToLower(name), card) }
+	for _, d := range docs {
+		if d.Kind != "online" {
+			continue
 		}
-		sel, ok := named(s, "select", "Showing")
-		if !ok {
-			return exitError, errors.New("the Costco orders page has no period drop-down")
-		}
-		labels := sel.Options
-		tab, ok := named(s, "button", "Online")
-		if !ok {
-			return exitError, errors.New("the Costco orders page has no Online tab")
-		}
-		if err := p.Click(ctx, tab.Ref); err != nil {
-			return exitError, err
-		}
-		time.Sleep(2 * time.Second)
-		got := map[string]bool{}
-		for _, label := range labels {
-			if err := eachPage(ctx, p, label, func(s page.Snapshot) (string, error) {
-				top := ""
-				// One piece of text per order: its number, date, total and what was in it.
-				for _, chunk := range strings.Split(strings.Join(strings.Fields(s.Text), " "), "Online Order Number ")[1:] {
-					m := onlineEntry.FindStringSubmatch(chunk)
-					if m == nil {
-						continue
-					}
-					if top == "" {
-						top = m[1]
-					}
-					when, err := time.Parse("01/02/2006", m[2])
-					low := strings.ToLower(chunk)
-					if err == nil && !got[m[1]] && strings.Contains(low, card) && strings.Contains(low, "gift") {
-						got[m[1]] = true
-						orders = append(orders, order{m[1], when, dollars(m[3])})
-					}
+		for _, it := range d.Items {
+			if is, _ := giftCard(d.Kind, it); !is || !ours(it.Name) {
+				continue
+			}
+			pk := pack{unit: it.Unit, per: 1}
+			if m := cardPack.FindStringSubmatch(it.Name); m != nil { // "DoorDash Two $50 eGift Cards"
+				if pk.per = numWords[strings.ToLower(m[1])]; pk.per == 0 {
+					pk.per, _ = strconv.Atoi(m[1])
 				}
-				return top, nil
-			}); err != nil {
-				return exitError, err
+				pk.each, _ = strconv.ParseFloat(m[2], 64)
+			} else if m := oneCard.FindStringSubmatch(it.Name); m != nil {
+				pk.each, _ = strconv.ParseFloat(m[1], 64)
 			}
+			if pk.each == 0 || pk.per == 0 {
+				continue
+			}
+			packs = append(packs, pk)
+			if d.Cancelled {
+				continue
+			}
+			c := costcoCards{Order: d.Order, When: d.When, Where: "online", Cards: pk.per * it.Qty, Each: pk.each, Paid: it.Amount}
+			c.Face = float64(c.Cards) * c.Each
+			cards = append(cards, c)
 		}
-		for _, o := range orders {
-			session.Touch()
-			if ok, err := p.Hash(ctx, `(ordersandpurchases|orderdetails).*$`, "orderdetails/"+o.Num); err != nil || !ok {
-				return exitError, errors.New("the Costco order page could not be opened")
+	}
+	for _, d := range docs {
+		if d.Kind != "warehouse" || d.Return {
+			continue
+		}
+		for _, it := range d.Items {
+			if is, _ := giftCard(d.Kind, it); !is || !ours(it.Name) || it.Amount <= 0 {
+				continue
 			}
-			text := ""
-			for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(time.Second) {
-				if s, err := p.Snapshot(ctx); err == nil && strings.Contains(s.Text, o.Num) && strings.Contains(s.Text, "Quantity") {
-					text = s.Text
+			var pk *pack
+			for i := range packs {
+				if sameMoney(packs[i].unit, it.Unit) {
+					pk = &packs[i]
 					break
 				}
 			}
-			c := costcoCards{When: o.When, Paid: o.Paid, Order: o.Num}
-			lines := strings.Split(text, "\n")
-			unit := 0.0
-			for i, line := range lines {
-				low := strings.ToLower(line)
-				if c.Each > 0 || !strings.Contains(low, card) || !strings.Contains(low, "gift") {
-					continue
-				}
-				for _, next := range lines[i+1 : min(i+6, len(lines))] { // the price of one pack follows its name
-					if money.MatchString(next) {
-						unit = dollars(next)
-						break
-					}
-				}
-				per := 1
-				if m := cardPack.FindStringSubmatch(line); m != nil { // "DoorDash Two $50 eGift Cards"
-					if per = numWords[strings.ToLower(m[1])]; per == 0 {
-						per, _ = strconv.Atoi(m[1])
-					}
-					c.Each, _ = strconv.ParseFloat(m[2], 64)
-				} else if m := oneCard.FindStringSubmatch(line); m != nil {
-					c.Each, _ = strconv.ParseFloat(m[1], 64)
-				}
-				c.Cards = per
+			if pk == nil {
+				unknown = append(unknown, fmt.Sprintf("%s warehouse: %s for %s (the receipt does not say what the card is worth)", d.When.Format("01/02/2006"), it.Name, usd(it.Amount)))
+				continue
 			}
-			if m := quantity.FindStringSubmatch(text); m != nil && c.Each > 0 {
-				q, _ := strconv.Atoi(m[1])
-				c.Cards *= q
-				if unit > 0 { // what the cards cost, without anything else that was in the order
-					c.Paid = unit * float64(q)
-				}
-			}
+			c := costcoCards{When: d.When, Where: "warehouse", Cards: pk.per * it.Qty, Each: pk.each, Paid: it.Amount}
 			c.Face = float64(c.Cards) * c.Each
-			if c.Each > 0 {
-				cards = append(cards, c)
-			}
+			cards = append(cards, c)
 		}
-		return exitOK, nil
-	})
+	}
 	sort.SliceStable(cards, func(i, j int) bool { return cards[i].When.Before(cards[j].When) })
-	return cards, err
+	return cards, unknown
 }

@@ -168,6 +168,16 @@ func costcoJobMain(arg string) int {
 	job := &yearJob{Store: strings.TrimSuffix(store, "-spending"), Pid: os.Getpid(), Started: time.Now(), Years: years, Phase: "opening the site"}
 	job.save()
 	defer os.Remove(jobFile())
+	if store == "costco-search" {
+		job.Store, job.Years = "costco", "every receipt"
+		job.save()
+		if err := a.runCostcoSearch(ctx, job, years); err != nil {
+			fmt.Fprintln(a.out, "ERROR:", err)
+			_ = notifyOwner("Costco: reading the receipts stopped before it was done. " + err.Error() + " Ask again to continue; what was read is kept.")
+			return exitError
+		}
+		return exitOK
+	}
 	want, names, err := parseYears(strings.Split(years, ","))
 	if err == nil {
 		job.Years = names
@@ -260,11 +270,8 @@ func (a *app) runYearJob(ctx context.Context, job *yearJob, want map[int]bool) e
 			if err := eachPage(ctx, p, label, func(s page.Snapshot) (string, error) {
 				top := ""
 				occ := map[string]int{}
-				for _, e := range s.Elements {
-					r, ok := parseReceipt(e, s.Text)
-					if !ok {
-						continue
-					}
+				for _, le := range listReceipts(s) {
+					r := le.r
 					key := r.String()
 					if top == "" {
 						top = key
@@ -288,7 +295,12 @@ func (a *app) runYearJob(ctx context.Context, job *yearJob, want map[int]bool) e
 				}
 				return top, nil
 			}); err != nil {
-				return exitError, err
+				var slow *slowList
+				if !errors.As(err, &slow) {
+					return exitError, err
+				}
+				fmt.Fprintln(a.out, err)
+				failed++
 			}
 		}
 
@@ -306,7 +318,7 @@ func (a *app) runYearJob(ctx context.Context, job *yearJob, want map[int]bool) e
 			if err := p.Click(ctx, tab.Ref); err != nil {
 				return exitError, err
 			}
-			time.Sleep(2 * time.Second)
+			waitOnline(ctx, p)
 			got := map[string]bool{}
 			for _, label := range labels {
 				job.Phase = "online orders, " + label
@@ -328,7 +340,12 @@ func (a *app) runYearJob(ctx context.Context, job *yearJob, want map[int]bool) e
 					}
 					return top, nil
 				}); err != nil {
-					return exitError, err
+					var slow *slowList
+					if !errors.As(err, &slow) {
+						return exitError, err
+					}
+					fmt.Fprintln(a.out, err)
+					failed++
 				}
 			}
 		}
@@ -411,9 +428,99 @@ func (a *app) sendYearPDFs(ctx context.Context, job *yearJob, docs []doc, failed
 	return nil
 }
 
+// slowList is the error of a period whose list never appeared.
+type slowList struct{ label string }
+
+func (e *slowList) Error() string {
+	return fmt.Sprintf("Costco's list for %q did not load; run the command again", e.label)
+}
+
+var emptyList = regexp.MustCompile(`(?i)\bno (orders|receipts|purchases|transactions|results|records)\b|\bno\b[^.\n]{0,40}\b(available|found)\b`)
+
+// listTop is what identifies the list on the page: its first receipt or order.
+func listTop(s page.Snapshot) string {
+	if ls := listReceipts(s); len(ls) > 0 {
+		return ls[0].r.String()
+	}
+	if m := onlineEntry.FindStringSubmatch(strings.Join(strings.Fields(s.Text), " ")); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// waitList waits for the list to be there after a period was chosen or a page
+// turned. The site empties the list and fetches the new one, which takes from
+// one to several seconds; read too early the page shows nothing, and a period
+// full of orders looked like an empty one. The list is there when it shows
+// entries other than prev, or says in words that it has none.
+func waitList(ctx context.Context, p *page.Page, prev string, limit time.Duration) (page.Snapshot, bool) {
+	var s page.Snapshot
+	for deadline := time.Now().Add(limit); ; time.Sleep(300 * time.Millisecond) {
+		var err error
+		if s, err = p.Snapshot(ctx); err == nil && !s.Dialog {
+			if top := listTop(s); top != "" && top != prev {
+				return s, true
+			} else if top == "" && prev == "" && emptyList.MatchString(s.Text) {
+				return s, true
+			}
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return s, false
+		}
+	}
+}
+
+// waitOnline waits, after the Online tab was pressed, for the warehouse
+// receipts to be gone from the page and the orders (or the word that there
+// are none) to be there. Read too early the page still shows the receipts.
+func waitOnline(ctx context.Context, p *page.Page) {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(300 * time.Millisecond) {
+		if s, err := p.Snapshot(ctx); err == nil && len(listReceipts(s)) == 0 &&
+			(onlineEntry.MatchString(strings.Join(strings.Fields(s.Text), " ")) || emptyList.MatchString(s.Text)) {
+			return
+		}
+	}
+}
+
+// wholeList scrolls the list to its end and returns the page as it is then.
+// The orders list draws two entries and adds the rest only as the page is
+// scrolled down: read unscrolled, a period showed its two newest orders and
+// the others were never seen.
+func wholeList(ctx context.Context, p *page.Page, s page.Snapshot) page.Snapshot {
+	count := func(s page.Snapshot) int {
+		return len(listReceipts(s)) + len(onlineEntry.FindAllString(strings.Join(strings.Fields(s.Text), " "), -1))
+	}
+	n, same := count(s), 0
+	// The warehouse list is not built that way: it has pages, and says how many receipts there are.
+	if n == 0 || len(listReceipts(s)) > 0 {
+		return s
+	}
+	// The next entries can take seconds to arrive: the list is whole when five
+	// seconds of scrolling have added nothing.
+	for round := 0; round < 80 && same < 4 && ctx.Err() == nil; round++ {
+		if same > 0 { // lists that load on scrolling want to see the page move
+			_ = p.ScrollBy(ctx, -1)
+		}
+		if err := p.Scroll(ctx, "bottom"); err != nil {
+			break
+		}
+		next, err := p.Snapshot(ctx)
+		if err != nil {
+			break
+		}
+		if m := count(next); m > n {
+			n, same = m, 0
+		} else {
+			same++
+		}
+		s = next
+	}
+	return s
+}
+
 // eachPage shows a period and calls visit for every page of its list. visit
-// returns what identifies the page (its first entry), so that a "next" button
-// that leads nowhere is noticed. visit may open and close pop-ups.
+// returns what identifies the page (its first entry); "" ends the walk.
+// visit may open and close pop-ups.
 func eachPage(ctx context.Context, p *page.Page, label string, visit func(page.Snapshot) (string, error)) error {
 	s, err := p.Snapshot(ctx)
 	if err != nil {
@@ -426,20 +533,15 @@ func eachPage(ctx context.Context, p *page.Page, label string, visit func(page.S
 	if err := p.Select(ctx, sel.Ref, label); err != nil {
 		return err
 	}
-	time.Sleep(1500 * time.Millisecond) // the list is fetched after the choice
-	last := ""
-	for n := 0; n < 30 && ctx.Err() == nil; n++ {
-		if s, err = p.Snapshot(ctx); err != nil {
-			return err
-		}
+	if s, ok = waitList(ctx, p, "", 20*time.Second); !ok {
+		return &slowList{label}
+	}
+	for n := 0; n < 40 && ctx.Err() == nil; n++ {
+		s = wholeList(ctx, p, s)
 		top, err := visit(s)
-		if err != nil {
+		if err != nil || top == "" {
 			return err
 		}
-		if top == "" || top == last {
-			return nil
-		}
-		last = top
 		if s, err = p.Snapshot(ctx); err != nil { // visit may have renumbered the page
 			return err
 		}
@@ -450,33 +552,36 @@ func eachPage(ctx context.Context, p *page.Page, label string, visit func(page.S
 		if err := p.Click(ctx, next.Ref); err != nil {
 			return err
 		}
+		if s, ok = waitList(ctx, p, top, 10*time.Second); !ok { // the button led nowhere: that was the last page
+			return nil
+		}
 	}
 	return ctx.Err()
 }
 
-// fetchReceipt opens the pop-up of the occ-th list entry that reads like r,
-// prints it and closes it again.
-func fetchReceipt(ctx context.Context, p *page.Page, r costcoReceipt, occ int) ([]byte, error) {
+// openReceipt opens the pop-up of the occ-th list entry that reads like r and
+// returns what it shows, and a function that closes it again.
+func openReceipt(ctx context.Context, p *page.Page, r costcoReceipt, occ int) (page.Snapshot, func(), error) {
 	s, err := p.Snapshot(ctx)
 	if err != nil {
-		return nil, err
+		return s, nil, err
 	}
 	var target *page.Element
 	n := 0
-	for _, e := range s.Elements {
-		if r2, ok := parseReceipt(e, s.Text); ok && r2.String() == r.String() {
+	for _, le := range listReceipts(s) {
+		if le.r.String() == r.String() {
 			if n == occ {
-				target = &e
+				target = &le.e
 				break
 			}
 			n++
 		}
 	}
 	if target == nil {
-		return nil, errors.New("its button is not on the page any more")
+		return s, nil, errors.New("its button is not on the page any more")
 	}
 	if err := p.Click(ctx, target.Ref); err != nil {
-		return nil, err
+		return s, nil, err
 	}
 	closePopup := func() {
 		for i := 0; i < 8; i++ {
@@ -491,43 +596,66 @@ func fetchReceipt(ctx context.Context, p *page.Page, r costcoReceipt, occ int) (
 			}
 		}
 	}
-	defer closePopup()
 	date := r.When.Format("01/02/2006")
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(700 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		if s, err = p.Snapshot(ctx); err != nil {
-			return nil, err
+			closePopup()
+			return s, nil, err
 		}
 		// A return is listed under the date of the purchase but carries the date of the return.
 		if s.Dialog && (strings.Contains(s.Text, date) || (r.Return && strings.Contains(s.Text, "TOTAL"))) {
-			break
+			return s, closePopup, nil
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return nil, errors.New("the receipt did not open")
+			closePopup()
+			return s, nil, errors.New("the receipt did not open")
 		}
 	}
+}
+
+// fetchReceipt opens the pop-up of a list entry, prints it and closes it again.
+func fetchReceipt(ctx context.Context, p *page.Page, r costcoReceipt, occ int) ([]byte, error) {
+	_, done, err := openReceipt(ctx, p, r, occ)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	return p.ContentPDF(ctx)
+}
+
+// openOrder shows the details page of an online order, once its items are on it.
+func openOrder(ctx context.Context, p *page.Page, num string) (page.Snapshot, error) {
+	var s page.Snapshot
+	ok, err := p.Hash(ctx, `(ordersandpurchases|orderdetails).*$`, "orderdetails/"+num)
+	if err != nil {
+		return s, err
+	}
+	if !ok {
+		return s, errors.New("the address of the orders page has changed")
+	}
+	start, last := time.Now(), ""
+	for deadline := start.Add(30 * time.Second); ; time.Sleep(700 * time.Millisecond) {
+		if s, err = p.Snapshot(ctx); err != nil {
+			return s, err
+		}
+		// The page draws its heading first and the items after: wait for the items, and for the text to stand still.
+		if strings.Contains(s.Text, num) && strings.Contains(s.Text, "Order Details") && strings.Contains(s.Text, "Total") {
+			if (len(onlineItems(s.Text)) > 0 || time.Since(start) > 12*time.Second) && s.Text == last {
+				return s, nil
+			}
+			last = s.Text
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return s, errors.New("the order page did not load")
+		}
+	}
 }
 
 // fetchOrder shows the details page of an online order and prints its content.
 func fetchOrder(ctx context.Context, p *page.Page, num string) ([]byte, error) {
-	ok, err := p.Hash(ctx, `(ordersandpurchases|orderdetails).*$`, "orderdetails/"+num)
+	s, err := openOrder(ctx, p, num)
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, errors.New("the address of the orders page has changed")
-	}
-	var s page.Snapshot
-	for deadline := time.Now().Add(25 * time.Second); ; time.Sleep(time.Second) {
-		if s, err = p.Snapshot(ctx); err != nil {
-			return nil, err
-		}
-		if strings.Contains(s.Text, num) && strings.Contains(s.Text, "Order Details") && strings.Contains(s.Text, "Total") {
-			break
-		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return nil, errors.New("the order page did not load")
-		}
 	}
 	for _, e := range s.Elements { // the price breakdown is folded away
 		if e.Name == "Show Details" && (e.Kind == "button" || e.Kind == "link") {

@@ -47,7 +47,8 @@ const shopPage = `<html><head><title>Test Shop</title></head><body><main>
 
 // fakeCostco behaves like the Orders & Purchases page: a Warehouse tab, a
 // period drop-down named by the year a period ends in, two receipts per page,
-// and a receipt that opens in a pop-up.
+// a list that is empty for a moment while it loads, a receipt that opens in a
+// pop-up, return receipts, and online orders with a page of their own.
 const fakeCostco = `<html><head><title>Orders & Purchases | Costco</title></head><body><main>
 <button onclick="tab = false; draw()">Online</button><button onclick="tab = true; draw()">Warehouse</button>
 <label>Showing <select id="period" aria-label="Showing" onchange="pg = 0; draw()">
@@ -57,34 +58,62 @@ const fakeCostco = `<html><head><title>Orders & Purchases | Costco</title></head
 <div id="r" role="dialog" aria-modal="true" hidden style="position:fixed;top:10px;left:10px;width:300px;height:300px;background:#fff">
 <h2>In-Warehouse Receipt</h2><div id="body"></div><button onclick="this.parentElement.hidden = true">Close</button></div>
 </main><script>
-let tab = false, pg = 0;
+let tab = false, pg = 0, timer = 0;
 const data = {
-  'Last 3 Months': [['11/19/2026 - 12:00pm', 'NORTHTOWN', '$61.00']],
+  'Last 3 Months': [['11/19/2026 - 12:00pm', 'NORTHTOWN', '$61.00'], ['11/19/2026 - 09:15am', 'NORTHTOWN', '$45.00'],
+    ['11/12/2026 - 04:00pm', 'NORTHTOWN', '-$12.00']],
   '2026 June - August': [['07/04/2026 - 10:00am', 'NORTHTOWN', '$10.00']],
   '2026 December - February': [['02/15/2026 - 11:30am', 'NORTHTOWN', '$130.00'], ['01/03/2026 - 11:00am', 'NORTHTOWN', '$80.00'],
     ['12/28/2025 - 03:00pm', 'NORTHTOWN', '$110.00'], ['12/20/2025 - 02:30pm', 'EASTSIDE', '$70.00']],
   '2025 September - November': [['11/30/2025 - 09:00am', 'NORTHTOWN', '$20.00']],
   '2025 June - August': [],
 };
+// What a receipt lists, other than apples.
+const lines = {
+  '11/19/2026 - 12:00pm': 'E 4011 APPLES 5.00 N\n2 @ 8.00\n123456 PAPER TOWEL 16.00 Y\n555 DOORDASH GC 40.00 N',
+  '11/19/2026 - 09:15am': '777 MOVIEHOUSE 45.00 N',
+  '11/12/2026 - 04:00pm': '123456 PAPER TOWEL 12.00- Y',
+};
+const online = {'2025 September - November': [['777001', '10/10/2025', '$59.98']], '2026 June - August': [['777002', '07/01/2026', '$5.00']],
+  'Last 3 Months': [['777005', '10/20/2026', '$59.98'], ['777003', '10/05/2026', '$80.00'], ['777004', '10/01/2026', '$0.00', 'Cancelled']]};
+const items = {'777003': ['DoorDash Two $50 eGift Cards', '$40.00', 2, '$80.00'], '777004': ['DoorDash Two $50 eGift Cards', '$40.00', 2, '$80.00']};
 function draw() {
   const list = document.getElementById('list');
+  list.innerHTML = '';  // the real list is empty while it is fetched
+  clearTimeout(timer);
+  timer = setTimeout(fill, 500);
+}
+function fill() {
+  const list = document.getElementById('list');
   const m = location.hash.match(/orderdetails\/(\d+)/);
-  if (m) { list.innerHTML = '<h1>Order Details</h1><p>Order Number ' + m[1] + '</p><p>Order Summary</p><p>Total $59.98</p>'; return; }
+  if (m) {
+    const it = items[m[1]] || ['Sample Storage Box', '$59.98', 1, '$59.98'];
+    list.innerHTML = '<h1>Order Details</h1><p>Order Number ' + m[1] + '</p><p>Order Summary</p>' + (m[1] === '777004' ? '<p>Cancelled</p>' : '') +
+      '<p>' + it[0] + '</p><p>Item 1000' + m[1].slice(-1) + '</p><p>' + it[1] + '</p><p>Quantity ' + it[2] + '</p><p>Total</p><p>' + it[3] + '</p>';
+    return;
+  }
   if (!tab) {
-    list.innerHTML = (online[document.getElementById('period').value] || []).map(o => '<div class="card">Online Order Number ' + o[0] +
-      ' <span>Order Number</span> <span>' + o[0] + '</span> <span>' + o[1] + '</span> <b>Total</b> ' + o[2] + ' <a href="#x">View Order Details</a></div>').join('') || 'No orders';
+    // Like the real list: two orders, and the rest only once the page has been scrolled.
+    const shown = scrollY > 0 ? 99 : 2;
+    const rows = (online[document.getElementById('period').value] || []).slice(0, shown).map(o => '<div class="card">Online Order Number ' + o[0] +
+      ' <span>Order Number</span> <span>' + o[0] + '</span> <span>' + o[1] + '</span> <b>Total</b> ' + o[2] + ' <a href="#x">View Order Details</a> ' +
+      (o[3] || 'Shipped') + '</div>').join('');
+    list.innerHTML = rows ? rows + '<div style="height: 2000px"></div>' : 'No orders are available for the selected date range.';
     return;
   }
   const all = data[document.getElementById('period').value], rows = all.slice(pg * 2, pg * 2 + 2);
   list.innerHTML = rows.map((r, i) => '<div class="card"><b>In-Warehouse</b> <span>' + r[0] + '</span> <span>' + r[1] +
-    '</span> <b>Total</b> ' + r[2] + ' <button onclick="show(' + (pg * 2 + i) + ')">View Receipt</button></div>').join('') +
-    (all.length > (pg + 1) * 2 ? '<button aria-label="Go to next page" onclick="pg++; draw()">&gt;</button>' : '');
+    '</span> <b>' + (r[2][0] === '-' ? 'Refunded Total' : 'Total') + '</b> ' + r[2] + ' <button onclick="show(' + (pg * 2 + i) + ')">View ' +
+    (r[2][0] === '-' ? 'Return ' : '') + 'Receipt</button></div>').join('') +
+    (all.length > (pg + 1) * 2 ? '<button aria-label="Go to next page" onclick="pg++; draw()">&gt;</button>' : '') ||
+    'No receipts are available for the selected date range.';
 }
-const online = {'2025 September - November': [['777001', '10/10/2025', '$59.98']], '2026 June - August': [['777002', '07/01/2026', '$5.00']]};
 addEventListener('hashchange', draw);
+addEventListener('scroll', () => { if (!tab && !location.hash.includes('orderdetails')) fill(); });
 function show(i) {
   const r = data[document.getElementById('period').value][i];
-  document.getElementById('body').innerText = r[1] + ' #999 APPLES 5.00 TOTAL ' + r[2] + ' ' + r[0];
+  document.getElementById('body').innerText = r[1] + ' #999\n' + (lines[r[0]] || 'E 4011 APPLES 5.00 N') + '\nSUBTOTAL ' + r[2] +
+    '\nTOTAL ' + r[2] + '\n' + r[0];
   document.getElementById('r').hidden = false;
 }
 </script></body></html>`
@@ -360,7 +389,7 @@ func TestBrowseEndToEnd(t *testing.T) {
 		t.Fatalf("costco-receipt last 2025: %d %s", code, got)
 	}
 	wants(got, "Verdict: FOUND. The last Costco warehouse receipt of 2025: the receipt of 12/28/2025 03:00pm, NORTHTOWN, total $110.00.",
-		"APPLES 5.00 TOTAL $110.00", "PDF SENT to Chinmay")
+		"E 4011 APPLES 5.00 N", "TOTAL $110.00", "- APPLES (item 4011): $5.00", "PDF SENT to Chinmay", "novee-browse costco-find")
 	if sentPDF, _ := os.ReadFile(gotFile); string(sentPDF) != "Costco receipt, 12/28/2025 03:00pm, NORTHTOWN, total $110.00|%PDF-" {
 		t.Errorf("the owner must get the receipt as a PDF, got %q", sentPDF)
 	}
@@ -373,6 +402,68 @@ func TestBrowseEndToEnd(t *testing.T) {
 		"- 12/20/2025 02:30pm, EASTSIDE, total $70.00", "- 11/30/2025 09:00am, NORTHTOWN, total $20.00")
 	if strings.Contains(got, "2026,") || strings.Contains(got, "/2026 ") {
 		t.Errorf("receipts of another year must not be listed:\n%s", got)
+	}
+	// A return is listed with its own time and amount, not those of the first entry of the page.
+	_, got = run("costco-receipts", "2026")
+	wants(got, "- 11/12/2026 04:00pm, NORTHTOWN, total -$12.00 (a return)", "- 11/19/2026 09:15am, NORTHTOWN, total $45.00", "- 01/03/2026 11:00am, NORTHTOWN, total $80.00")
+	// Two receipts on one day: the first is shown, the other is named and can be asked for.
+	_, got = run("costco-receipt", "11/19/2026", "--no-send")
+	wants(got, "receipt of 11/19/2026 12:00pm, NORTHTOWN, total $61.00", "NOTE: there are 2 receipts on 11/19/2026; this is #1",
+		"novee-browse costco-receipt 11/19/2026 #2", "- PAPER TOWEL (item 123456): 2 x $8.00 = $16.00", "- DOORDASH GC (item 555): $40.00")
+	_, got = run("costco-receipt", "11/19/2026", "#2", "--no-send")
+	wants(got, "receipt of 11/19/2026 09:15am, NORTHTOWN, total $45.00", "- MOVIEHOUSE (item 777): $45.00")
+	// Questions about what was bought are answered from EVERY receipt: the first time a
+	// background job reads them all and sends the answer, after that the answer comes at once.
+	{
+		sentLog := filepath.Join(t.TempDir(), "cardsent")
+		if err := os.WriteFile(sendFile, []byte("#!/bin/sh\necho \"$1\" >> "+sentLog+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		code, got = run("costco-giftcards") // a name the model guesses
+		if code != exitOK {
+			t.Fatalf("costco-gift-cards: %d %s", code, got)
+		}
+		wants(got, "STARTED a background job. It reads EVERY Costco warehouse receipt and online order", "novee-browse costco-gift-cards status")
+		_, got = run("costco-find", "apples")
+		wants(got, "ALREADY RUNNING")
+		for i := 0; i < 360; i++ {
+			if _, ok := currentJob(); !ok {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		sent, _ := os.ReadFile(sentLog)
+		joblog, _ := os.ReadFile(filepath.Join(os.Getenv("NOVEE_BROWSE_DIR"), "costco-job.log"))
+		for _, w := range []string{"Costco gift card purchases, all years", "From every receipt Costco lists: 9 warehouse receipts and 5 online orders, 10/10/2025 to 11/19/2026.",
+			"2026\n• Cancelled, not counted: 10/01/2026 online order: DoorDash Two $50 eGift Cards, 2 x $40.00 = $80.00",
+			"• 10/05/2026 online order: DoorDash Two $50 eGift Cards, 2 x $40.00 = $80.00",
+			"• 11/19/2026 NORTHTOWN: MOVIEHOUSE (item 777), $45.00 (probably a gift card",
+			"• 11/19/2026 NORTHTOWN: DOORDASH GC (item 555), $40.00 (= two $50 cards)",
+			"• 2026 total: 3, $165.00", "Total: 3 gift card lines, $165.00 together."} {
+			if !strings.Contains(string(sent), w) {
+				t.Errorf("the gift card answer lacks %q:\n%s\njob log:\n%s", w, sent, joblog)
+			}
+		}
+		if strings.Contains(string(sent), "Check:") {
+			t.Errorf("every receipt of the fake shop can be read:\n%s", sent)
+		}
+		_ = os.Remove(sentLog)
+		code, got = run("costco-find", "paper", "towel", "2026")
+		wants(got, "Verdict: 2 lines, $4.00 together.", "• 11/12/2026 NORTHTOWN: PAPER TOWEL (item 123456), -$12.00 (on a return receipt)",
+			"• 11/19/2026 NORTHTOWN: PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "SENT to Chinmay", "Run no more commands")
+		if sent, _ = os.ReadFile(sentLog); code != exitOK || !strings.Contains(string(sent), "Costco purchases matching \"paper towel\" in 2026") {
+			t.Errorf("the owner must get the answer itself: %d %q", code, sent)
+		}
+		_, got = run("costco-search", "61.00", "$8.00", "--no-send")
+		wants(got, "• 11/19/2026 NORTHTOWN: the whole receipt comes to $61.00", "PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "Verdict: 1 line, $16.00 together", "NOT sent")
+		_, got = run("costco-find", "caviar", "--no-send")
+		wants(got, "Verdict: nothing found in 9 warehouse receipts and 5 online orders")
+		if code, _ = run("costco-find"); code != exitError {
+			t.Error("costco-find needs something to look for")
+		}
+		if err := os.WriteFile(sendFile, []byte("#!/bin/sh\nprintf '%s|' \"$1\" > "+gotFile+"; head -c 5 \"$2\" >> "+gotFile+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// One PDF per calendar year, made by a background job that sends it itself.
 	if _, err := exec.LookPath("gs"); err == nil {
@@ -447,7 +538,8 @@ func TestBrowseEndToEnd(t *testing.T) {
 		}
 		spent, _ := os.ReadFile(sentLog)
 		wantLines := []string{"DoorDash Spending Breakdown - " + fmt.Sprint(now.Year()), now.Format("January") + " (so far)\n• Orders: 2\n• Spent: $45.00\n• Card $35.00 + credits $10.00",
-			"DoorDash credits check\n• Used on food and grocery: ", "show no DoorDash gift cards"}
+			"DoorDash credits check\n• Used on food and grocery: ", "(every warehouse receipt and online order Costco still lists; cancelled orders left out)",
+			"• 10/05/2026 online: 4 x $50 for $80.00", "• 11/19/2026 warehouse: 2 x $50 for $40.00", "• All together: 6 cards, $300.00 of credit for $120.00 (40 cents per $1)"}
 		if now.Year() == old.Year() { // the third order is in the same year, in another month
 			wantLines = append(wantLines, "Total "+fmt.Sprint(now.Year())+"\n• Orders: 3\n• Spent: $59.50\n• Card $44.50 + credits $15.00")
 		} else {
@@ -457,6 +549,9 @@ func TestBrowseEndToEnd(t *testing.T) {
 			if !strings.Contains(string(spent), w) {
 				t.Errorf("the spending report lacks %q:\n%s", w, spent)
 			}
+		}
+		if strings.Contains(string(spent), "10/01/2026") {
+			t.Errorf("a cancelled Costco order is not a purchase:\n%s", spent)
 		}
 		if !strings.Contains(string(spent), "DoorDash-spending-"+fmt.Sprint(now.Year())+".csv") {
 			t.Errorf("the owner must also get the per-order file:\n%s", spent)
@@ -706,7 +801,7 @@ func TestBrowseEndToEnd(t *testing.T) {
 func TestAlias(t *testing.T) {
 	for in, want := range map[string]string{
 		"pge-reports": "pge-report", "pge-statements": "pge-bills", "pge-spending": "pge-report", "pge-receipt": "pge-bill",
-		"costco-year-pdfs": "costco-year-pdf", "doordash-orders": "doordash-receipts", "ubereats-bill": "ubereats-receipt",
+		"costco-year-pdfs": "costco-year-pdf", "costco-search": "costco-find", "costco-gift-card": "costco-gift-cards", "costco-items": "costco-find", "doordash-orders": "doordash-receipts", "ubereats-bill": "ubereats-receipt",
 		"login-link": "login-request", "pge-bills": "pge-bills", "open": "open", "costco-receipt": "costco-receipt",
 	} {
 		if got := alias(in); got != want {

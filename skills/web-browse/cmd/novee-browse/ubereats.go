@@ -129,7 +129,7 @@ func (a *app) ueList(ctx context.Context, since int) ([]ddOrder, bool, int, erro
 				return exitError, err
 			}
 			if len(got) == len(orders) {
-				if same++; same >= 3 {
+				if same++; same >= 7 { // the next part can take seconds to arrive
 					break
 				}
 			} else {
@@ -155,6 +155,9 @@ func (a *app) ueList(ctx context.Context, since int) ([]ddOrder, bool, int, erro
 				return exitError, err
 			}
 			time.Sleep(700 * time.Millisecond)
+		}
+		if err := listFloor("ubereats", since, orders); err != nil {
+			return exitError, err
 		}
 		return exitOK, nil
 	})

@@ -143,7 +143,7 @@ Same toolchain and browser as receipts.
 
 ```bash
 cd ~/.openclaw/workspace/skills/web-browse
-go test ./... && go build -o ~/.local/bin/novee-browse ./cmd/novee-browse
+go test -timeout 30m ./... && go build -o ~/.local/bin/novee-browse ./cmd/novee-browse
 ```
 
 Apply `config/exec-approvals.json` again (section 7). It lets Novee run every `novee-browse` command except `login` (it may run `login-request`, which only sends the owner a link), and anything with `--yes` asks the owner in Telegram first.
