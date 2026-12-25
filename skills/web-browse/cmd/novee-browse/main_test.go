@@ -456,6 +456,11 @@ func TestBrowseEndToEnd(t *testing.T) {
 		}
 		_, got = run("costco-search", "61.00", "$8.00", "--no-send")
 		wants(got, "• 11/19/2026 NORTHTOWN: the whole receipt comes to $61.00", "PAPER TOWEL (item 123456), 2 x $8.00 = $16.00", "Verdict: 1 purchase, $16.00 together", "NOT sent")
+		_, got = run("costco-gift-cards", "doordash", "gift", "cards", "2026", "--no-send")
+		wants(got, "Verdict: 2 gift card purchases, $120.00 together.", "Costco gift card purchases matching \"doordash\" in 2026", "DOORDASH GC (item 555), $40.00")
+		if strings.Contains(got, "MOVIEHOUSE") {
+			t.Errorf("a brand was asked for, other cards do not belong in the answer:\n%s", got)
+		}
 		_, got = run("costco-find", "caviar", "--no-send")
 		wants(got, "Verdict: nothing found in 9 warehouse receipts and 5 online orders")
 		if code, _ = run("costco-find"); code != exitError {

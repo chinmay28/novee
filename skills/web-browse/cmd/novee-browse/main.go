@@ -55,9 +55,9 @@ Costco receipts (does the clicking itself; needs Chinmay signed in):
                                and the PDF sent to Chinmay
   costco-receipt MM/DD/YYYY [#N]  the receipt of that day (#2: the second one of that day)
   costco-receipts [YEAR]       the dates and totals of the year's receipts
-  costco-gift-cards [YEAR]     EVERY gift card bought, warehouse and online, with dates,
-                               prices and totals, from all receipts; the answer is sent
-                               to Chinmay
+  costco-gift-cards [BRAND] [YEAR]  EVERY gift card bought, warehouse and online, with
+                               dates, prices and totals, from all receipts; the answer is
+                               sent to Chinmay. One brand: costco-gift-cards doordash 2026
   costco-find WORDS|AMOUNTS [YEAR]  every purchase of an item or at a price, from ALL
                                receipts and online orders: costco-find doordash,
                                costco-find 24.99 49.98 2026, costco-find olive oil 2025.

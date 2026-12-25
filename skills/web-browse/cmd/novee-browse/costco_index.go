@@ -446,6 +446,8 @@ type costcoQuery struct {
 func (q costcoQuery) title() string {
 	var what string
 	switch {
+	case q.Cards && len(q.Words) > 0:
+		what = "Costco gift card purchases matching \"" + strings.Join(q.Words, " ") + "\""
 	case q.Cards:
 		what = "Costco gift card purchases"
 	default:
@@ -535,6 +537,9 @@ func (idx *costcoIndex) search(q costcoQuery) []costcoHit {
 			note := ""
 			if q.Cards {
 				is, sure := giftCard(d.Kind, it)
+				for _, w := range q.Words { // one brand: "doordash", "uber"
+					is = is && strings.Contains(strings.ToLower(it.Name), w)
+				}
 				if !is {
 					continue
 				}
@@ -711,7 +716,7 @@ func (a *app) costcoFind(ctx context.Context, args []string) (int, error) {
 func (a *app) costcoAsk(ctx context.Context, cmd string, args []string, cards bool) (int, error) {
 	usage := "usage: costco-find WORDS or AMOUNTS [YEAR]. Examples: costco-find doordash, costco-find 24.99 49.98 2026, costco-find olive oil 2025"
 	if cards {
-		usage = "usage: costco-gift-cards [YEAR]. Examples: costco-gift-cards, costco-gift-cards 2026"
+		usage = "usage: costco-gift-cards [BRAND] [YEAR]. Examples: costco-gift-cards, costco-gift-cards 2026, costco-gift-cards doordash 2026"
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	noSend := fs.Bool("no-send", false, "")
@@ -728,7 +733,16 @@ func (a *app) costcoAsk(ctx context.Context, cmd string, args []string, cards bo
 	}
 	q.Cards = cards
 	if cards {
-		q.Words, q.Amounts = nil, nil
+		// What is left of the words is a brand: "costco-gift-cards doordash 2026".
+		var brand []string
+		for _, w := range q.Words {
+			switch strings.TrimSuffix(w, "s") {
+			case "gift", "card", "giftcard", "egift", "costco", "bought", "purchase", "warehouse", "online", "the", "my", "every", "any":
+			default:
+				brand = append(brand, w)
+			}
+		}
+		q.Words, q.Amounts = brand, nil
 	} else if len(q.Words) == 0 && len(q.Amounts) == 0 {
 		return exitError, errors.New(usage)
 	}
