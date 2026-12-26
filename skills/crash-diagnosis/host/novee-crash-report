@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Read-only "why did it die" report for the novee VM (host-side SSH forced command).
+
+A VM that VirtualBox shows as "aborted", or a program that keeps vanishing, has
+usually not failed by itself: something outside ended it. This script collects
+the evidence that says what, and prints ONE JSON object:
+
+  - the machine: RAM, swap, when each boot in the window started and ended
+  - every VirtualBox VM: state, configured memory, and how each of its last
+    sessions ended (clean power-off, VM error, killed by the kernel, the host
+    going down under it, or still running)
+  - every out-of-memory kill in the kernel log: who was killed, whether the
+    whole machine or one cgroup ran out, and the kernel's own table of what
+    held the memory at that moment
+  - how the largest holders changed from one kill to the next
+  - for holders that are systemd services: their memory limits, and what
+    their own log was saying
+  - a verdict and suggestions derived from the above
+
+Everything here only reads. It never starts, stops or changes a VM, a service,
+a limit or a file.
+
+Arguments come from SSH_ORIGINAL_COMMAND (forced command) or argv:
+  report [--days N] [--name NAME]
+    --days N     how far back to look (1-30, default 3)
+    --name NAME  the VM, program or service the question is about
+Anything else is rejected.
+"""
+import glob, json, os, re, shlex, subprocess, sys
+from datetime import datetime, timedelta, timezone
+
+ERRORS = []
+PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+VBOX_SVC_LOGS = os.path.expanduser("~/.config/VirtualBox/VBoxSVC.log*")
+TOP = 6                 # holders listed per kill
+BIG_SHARE = 0.10        # a holder this large a share of RAM is worth a closer look
+
+
+def run(cmd, timeout=120):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace")
+        return p.returncode, p.stdout, p.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]}: not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{' '.join(cmd[:2])}: no answer within {timeout} s"
+    except OSError as e:
+        return 1, "", str(e)
+
+
+def parse_args():
+    raw = os.environ.get("SSH_ORIGINAL_COMMAND")
+    argv = shlex.split(raw) if raw else sys.argv[1:]
+    opts = {"days": 3, "name": None}
+    if argv and argv[0] == "report":        # the VM sends "report ..." so ssh never sees a leading "--option"
+        argv = argv[1:]
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--days" and i + 1 < len(argv) and re.fullmatch(r"\d{1,2}", argv[i + 1]):
+            opts["days"] = max(1, min(int(argv[i + 1]), 30)); i += 2
+        elif a == "--name" and i + 1 < len(argv) and re.fullmatch(r"[A-Za-z0-9._@-]{1,40}", argv[i + 1]):
+            opts["name"] = argv[i + 1]; i += 2
+        else:
+            print(json.dumps({"error": f"unsupported argument: {a!r}. Allowed: --days N, --name NAME"}))
+            sys.exit(2)
+    return opts
+
+
+def iso(dt):
+    return dt.astimezone().isoformat(timespec="seconds") if dt else None
+
+
+def parse_time(text):
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- the machine
+def meminfo():
+    out = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, _, v = line.partition(":")
+                parts = v.split()
+                if parts and parts[0].isdigit():
+                    out[k] = int(parts[0]) << 10
+    except OSError as e:
+        ERRORS.append(f"/proc/meminfo: {e}")
+    return out
+
+
+def boots(since):
+    """Every boot that overlaps the window, oldest first."""
+    rc, out, err = run(["journalctl", "--list-boots", "-o", "json", "--no-pager"])
+    if rc:
+        ERRORS.append("journalctl --list-boots: " + err)
+        return []
+    try:
+        rows = json.loads(out)
+    except ValueError:
+        ERRORS.append("journalctl --list-boots: unreadable answer")
+        return []
+    res = []
+    for b in rows:
+        start = datetime.fromtimestamp(b["first_entry"] / 1e6, timezone.utc)
+        end = datetime.fromtimestamp(b["last_entry"] / 1e6, timezone.utc)
+        if end >= since:
+            res.append({"start": start, "end": end, "current": b.get("index") == 0})
+    return res
+
+
+# ---------------------------------------------------------------- kernel kills
+RE_LINE = re.compile(r"^(\S+) \S+ kernel: (.*)$")
+RE_INVOKED = re.compile(r"^(.+?) invoked oom-killer")
+RE_KILLED = re.compile(r"(Memory cgroup out of memory|Out of memory): Killed process (\d+) \((.+?)\) "
+                       r"total-vm:(\d+)kB, anon-rss:(\d+)kB, file-rss:(\d+)kB, shmem-rss:(\d+)kB")
+RE_TASK = re.compile(r"^\[\s*(\d+)\]\s+(.*)$")
+RE_CRASH = re.compile(r"segfault at|general protection fault|traps: .* trap |Kernel panic|Hardware Error|Machine check")
+
+
+def parse_kernel(lines):
+    """Out-of-memory kills, and other crash lines, from `journalctl -o short-iso` kernel lines."""
+    kills, crashes = [], []
+    ev, cols = None, None
+    for line in lines:
+        m = RE_LINE.match(line)
+        if not m:
+            continue
+        when, msg = parse_time(m.group(1)), m.group(2)
+        if RE_CRASH.search(msg):
+            crashes.append({"time": when, "line": msg[:200]})
+            continue
+        mi = RE_INVOKED.match(msg)
+        if mi:
+            ev, cols = {"time": when, "invoker": mi.group(1), "tasks": []}, None
+            continue
+        if ev is None:
+            continue
+        if msg.startswith("Free swap"):
+            ev["swap_free"] = kb(msg)
+        elif msg.startswith("Total swap"):
+            ev["swap_total"] = kb(msg)
+        elif msg.startswith("memory: usage"):
+            mm = re.search(r"limit (\d+)kB", msg)
+            if mm:
+                ev["cgroup_limit"] = int(mm.group(1)) << 10
+        elif msg.startswith("[") and "name" in msg and "rss" in msg and not RE_TASK.match(msg):
+            cols = msg.replace("[", " ").replace("]", " ").split()      # the kernel's own header names the columns
+        elif cols and RE_TASK.match(msg):
+            t = RE_TASK.match(msg)
+            rest = t.group(2).split(None, len(cols) - 2)
+            if len(rest) == len(cols) - 1 and "rss" in cols:
+                row = dict(zip(cols[1:], rest))
+                try:
+                    pid = int(row["tgid"]) if row.get("tgid", "").isdigit() else int(t.group(1))
+                    ev["tasks"].append({"pid": pid, "name": row["name"].strip(), "bytes": int(row["rss"]) * PAGE})
+                except ValueError:
+                    pass
+        elif msg.startswith("oom-kill:"):
+            f = dict(p.split("=", 1) for p in msg[len("oom-kill:"):].split(",") if "=" in p)
+            ev["whole_machine"] = "global_oom" in msg or f.get("constraint") == "CONSTRAINT_NONE"
+            ev["cgroup"] = f.get("oom_memcg") or f.get("task_memcg")
+        else:
+            k = RE_KILLED.search(msg)
+            if k:
+                ev.setdefault("whole_machine", k.group(1) == "Out of memory")
+                ev.update({"pid": int(k.group(2)), "victim": k.group(3),
+                           "victim_bytes": (int(k.group(5)) + int(k.group(6)) + int(k.group(7))) << 10})
+                best = {}
+                for t in ev.pop("tasks"):              # threads left behind by a kill share one process's memory
+                    if t["pid"] not in best or t["bytes"] > best[t["pid"]]["bytes"]:
+                        best[t["pid"]] = t
+                ev["top"] = sorted(best.values(), key=lambda t: -t["bytes"])[:TOP]
+                kills.append(ev)
+                # one shortage often kills several processes in a row, each with its own dump
+                ev, cols = None, None
+    return kills, crashes
+
+
+def kb(msg):
+    m = re.search(r"(\d+)\s*kB", msg)
+    return int(m.group(1)) << 10 if m else None
+
+
+def kernel_lines(since):
+    # _TRANSPORT=kernel instead of -k: -k means "this boot only", and the kill is usually in an earlier one.
+    rc, out, err = run(["journalctl", "_TRANSPORT=kernel", "--since", since.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                        "-o", "short-iso", "--no-pager"], timeout=300)
+    if rc:
+        ERRORS.append("kernel log: " + (err or "could not be read"))
+    return out.splitlines()
+
+
+# ---------------------------------------------------------------- VirtualBox
+RE_OFFSET = re.compile(r"^(\d+):(\d\d):(\d\d)\.(\d+) ")
+
+
+def vbox_vms():
+    rc, out, err = run(["VBoxManage", "list", "vms"], timeout=30)
+    if rc:
+        if rc != 127:
+            ERRORS.append("VBoxManage list vms: " + err)
+        return []
+    vms = []
+    for name in re.findall(r'^"(.+)" \{', out, re.M):
+        rc, info, err = run(["VBoxManage", "showvminfo", name, "--machinereadable"], timeout=30)
+        f = dict(re.findall(r'^"?([A-Za-z0-9_-]+)"?="?(.*?)"?$', info, re.M))
+        vms.append({"name": name, "state": f.get("VMState"), "since": iso(parse_time((f.get("VMStateChangeTime") or "")[:19] + "+00:00")),
+                    "memory_bytes": int(f.get("memory") or 0) << 20, "cpus": int(f.get("cpus") or 0),
+                    "log_dir": f.get("LogFldr")})
+    return vms
+
+
+def read_session(path):
+    """One VBox.log: when it was opened, its process, its last line, and whether the VM ended it itself."""
+    s = {"log": os.path.basename(path), "opened": None, "pid": None, "last": None, "clean": False, "guru": False}
+    last_off = None
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if s["opened"] is None and "Log opened " in line:
+                    s["opened"] = parse_time(line.split("Log opened ")[1].strip()[:19] + "+00:00")
+                elif s["pid"] is None and "Process ID: " in line:
+                    tail = line.split("Process ID: ")[1].strip()
+                    s["pid"] = int(tail) if tail.isdigit() else None
+                if "to 'POWERING_OFF'" in line or "to 'OFF'" in line or "to 'SAVING'" in line or "PoweredOff" in line:
+                    s["clean"] = True
+                if "Guru Meditation" in line and "fGuruOn" not in line:
+                    s["guru"] = True
+                m = RE_OFFSET.match(line)
+                if m:
+                    last_off = m
+    except OSError as e:
+        ERRORS.append(f"{path}: {e}")
+        return None
+    if s["opened"] and last_off:
+        h, mi, se = (int(last_off.group(i)) for i in (1, 2, 3))
+        s["last"] = s["opened"] + timedelta(hours=h, minutes=mi, seconds=se)
+    return s if s["opened"] else None
+
+
+def launched_pids():
+    """pid -> VM name, from the VirtualBox service's own log of what it launched."""
+    pids = {}
+    for path in glob.glob(VBOX_SVC_LOGS):
+        try:
+            with open(path, errors="replace") as f:
+                for line in f:
+                    m = re.search(r"Launched VM: \d+ pid: (\d+) .*name: (.+)$", line)
+                    if m:
+                        pids[int(m.group(1))] = m.group(2).strip()
+        except OSError:
+            pass
+    return pids
+
+
+def classify_sessions(vm, kills, boot_list, now):
+    """Say how each logged session of one VM ended."""
+    logs = sorted(glob.glob(os.path.join(vm["log_dir"] or "/nonexistent", "VBox.log*")),
+                  key=lambda p: (0 if p.endswith(".log") else int(p.rsplit(".", 1)[1])))
+    sessions = [s for s in (read_session(p) for p in logs) if s]
+    sessions.sort(key=lambda s: s["opened"])
+    for i, s in enumerate(sessions):
+        until = sessions[i + 1]["opened"] if i + 1 < len(sessions) else now
+        newest = i + 1 == len(sessions)
+        kill = next((k for k in kills if k["pid"] == s["pid"] and s["opened"] <= k["time"] <= until), None)
+        down = next((b for b in boot_list if not b["current"] and s["opened"] <= b["end"] <= until), None)
+        if kill:
+            s["ending"], s["ended"] = "killed by the kernel: out of memory", kill["time"]
+        elif s["guru"]:
+            s["ending"], s["ended"] = "VM error (Guru Meditation): the VM itself failed", s["last"]
+        elif s["clean"]:
+            s["ending"], s["ended"] = "clean power-off", s["last"]
+        elif newest and vm["state"] in ("running", "paused"):
+            s["ending"], s["ended"] = "still running", None
+        elif down:
+            s["ending"], s["ended"] = "the host PC went down while it was running", down["end"]
+        else:
+            s["ending"], s["ended"] = "stopped without a word in its log, and nothing in the window says why", s["last"]
+    return sessions
+
+
+# ---------------------------------------------------------------- services
+def unit_facts(unit):
+    rc, out, _ = run(["systemctl", "show", unit, "-p", "LoadState", "-p", "MemoryMax", "-p", "MemoryHigh",
+                      "-p", "MemoryCurrent", "-p", "MemoryPeak", "-p", "NRestarts", "-p", "ActiveEnterTimestamp"], timeout=20)
+    f = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    if rc or f.get("LoadState") != "loaded":
+        return None
+
+    def num(k):
+        v = f.get(k, "")
+        return int(v) if v.isdigit() else None
+    return {"unit": unit, "memory_max": num("MemoryMax"), "memory_high": num("MemoryHigh"), "memory_now": num("MemoryCurrent"),
+            "memory_peak": num("MemoryPeak"), "restarts": num("NRestarts"), "started": f.get("ActiveEnterTimestamp") or None}
+
+
+def shape(msg):
+    """A log line with what varies taken out, so the same complaint counts as one."""
+    msg = re.sub(r"^\d{4}[/-]\d\d[/-]\d\d[ T]\d\d:\d\d:\d\d\S* ", "", msg)
+    msg = re.sub(r"\S*/\S+", "PATH", msg)
+    msg = re.sub(r"\b[0-9a-fA-F]{8,}\b", "ID", msg)
+    msg = re.sub(r"\d+(\.\d+)?", "N", msg)
+    return msg[:160]
+
+
+def unit_log(unit, since):
+    rc, out, err = run(["journalctl", "-u", unit, "--since", since.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                        "-o", "short-iso", "--no-pager"], timeout=300)
+    if rc:
+        ERRORS.append(f"log of {unit}: " + (err or "could not be read"))
+        return None
+    per_day, shapes, memory = {}, {}, []
+    for line in out.splitlines():
+        m = re.match(r"^(\d{4}-\d\d-\d\d)T\S+ \S+ [^:]+: (.*)$", line)
+        if not m:
+            continue
+        day, msg = m.group(1), m.group(2)
+        per_day[day] = per_day.get(day, 0) + 1
+        sh = shape(msg)
+        d = shapes.setdefault(sh, {})
+        d[day] = d.get(day, 0) + 1
+        if re.search(r"(?i)\bmemory\b|GOMEMLIMIT|out of memory|oom", msg) and "PATH" not in sh:
+            memory.append(re.sub(r"^\d{4}[/-]\d\d[/-]\d\d[ T]\d\d:\d\d:\d\d\S* ", "", msg)[:220])
+    repeated = sorted(shapes.items(), key=lambda kv: -sum(kv[1].values()))[:3]
+    return {"lines_per_day": dict(sorted(per_day.items())),
+            "repeated": [{"line": sh, "total": sum(d.values()), "per_day": dict(sorted(d.items()))}
+                         for sh, d in repeated if sum(d.values()) >= 20],
+            "memory_lines": list(dict.fromkeys(memory))[-3:]}
+
+
+# ---------------------------------------------------------------- putting it together
+def gib(n):
+    return f"{n / (1 << 30):.1f} GiB"
+
+
+def label(task, pids):
+    vm = pids.get(task["pid"])
+    return f"VM {vm}" if vm else task["name"]
+
+
+def trends(kills, pids):
+    """How each large holder changed across the whole-machine kills, by process."""
+    series, previous = {}, None
+    for k in kills:
+        if not k.get("whole_machine"):
+            continue
+        if previous and (k["time"] - previous).total_seconds() < 60:
+            continue                                # the same shortage, killing a second process
+        previous = k["time"]
+        for t in k["top"]:
+            series.setdefault((t["pid"], label(t, pids)), []).append({"time": iso(k["time"]), "bytes": t["bytes"]})
+    out = []
+    for (pid, name), pts in series.items():
+        first, last, peak = pts[0]["bytes"], pts[-1]["bytes"], max(p["bytes"] for p in pts)
+        if len(pts) < 2:
+            continue                                # one sighting says nothing about a direction
+        if last > first * 1.15:
+            trend = "grew"
+        elif last < first * 0.85:
+            trend = "shrank"
+        else:
+            trend = "steady"
+        out.append({"name": name, "pid": pid, "points": pts, "trend": trend, "peak": peak})
+    return sorted(out, key=lambda c: -c["peak"])
+
+
+def build(opts, now=None):
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=opts["days"])
+    mem = meminfo()
+    ram = mem.get("MemTotal", 0)
+    boot_list = boots(since)
+    kills, crashes = parse_kernel(kernel_lines(since))
+    pids = launched_pids()
+    vms = vbox_vms()
+    for vm in vms:
+        vm["sessions"] = classify_sessions(vm, kills, boot_list, now)
+        for s in vm["sessions"]:
+            if s["pid"]:
+                pids.setdefault(s["pid"], vm["name"])
+        vm["sessions"] = [s for s in vm["sessions"] if s["ended"] is None or s["ended"] >= since]
+    for k in kills:
+        k["victim_label"] = label({"pid": k["pid"], "name": k["victim"]}, pids)
+        for t in k["top"]:
+            t["label"] = label(t, pids)
+
+    # services worth a closer look: large holders at a whole-machine kill, and anything killed by its own limit
+    units, seen = [], set()
+    candidates = []
+    for k in kills:
+        if k.get("whole_machine"):
+            candidates += [t["name"] for t in k["top"] if t["pid"] not in pids and t["bytes"] >= BIG_SHARE * (ram or 1)]
+        elif (k.get("cgroup") or "").endswith(".service"):
+            candidates.append(k["cgroup"].rsplit("/", 1)[1][:-len(".service")])
+    if opts["name"]:
+        candidates.append(opts["name"])
+    for name in candidates:
+        unit = name + ".service"
+        if unit in seen or not re.fullmatch(r"[A-Za-z0-9._@-]{1,60}", name):
+            continue
+        seen.add(unit)
+        facts = unit_facts(unit)
+        if facts:
+            facts["log"] = unit_log(unit, since)
+            units.append(facts)
+
+    report = {
+        "time": iso(now), "days": opts["days"], "name": opts["name"],
+        "host": {"ram": ram, "available": mem.get("MemAvailable"), "swap_total": mem.get("SwapTotal"), "swap_free": mem.get("SwapFree")},
+        "boots": [{"start": iso(b["start"]), "end": iso(b["end"]), "current": b["current"]} for b in boot_list],
+        "vms": [{**{k: v for k, v in vm.items() if k not in ("log_dir", "sessions")},
+                 "sessions": [{"started": iso(s["opened"]), "ended": iso(s["ended"]), "ending": s["ending"]} for s in vm["sessions"]]}
+                for vm in vms],
+        "kills": [{"time": iso(k["time"]), "victim": k["victim_label"], "pid": k["pid"], "victim_bytes": k["victim_bytes"],
+                   "whole_machine": bool(k.get("whole_machine")), "cgroup": k.get("cgroup"), "cgroup_limit": k.get("cgroup_limit"),
+                   "swap_total": k.get("swap_total"), "swap_free": k.get("swap_free"),
+                   "top": [{"name": t["label"], "pid": t["pid"], "bytes": t["bytes"]} for t in k["top"]]} for k in kills],
+        "trends": trends(kills, pids),
+        "services": units,
+        "other_crashes": [{"time": iso(c["time"]), "line": c["line"]} for c in crashes
+                          if not opts["name"] or opts["name"].lower() in c["line"].lower()][-8:],
+    }
+    report["verdict"], report["suggestions"] = judge(report)
+    report["errors"] = ERRORS
+    return report
+
+
+def judge(r):
+    """The conclusions, drawn here so that whoever reads the report does not have to."""
+    verdict, tips = [], []
+    ram = r["host"]["ram"] or 0
+    name = (r["name"] or "").lower()
+    glob_kills = [k for k in r["kills"] if k["whole_machine"]]
+    own_kills = [k for k in r["kills"] if not k["whole_machine"]]
+
+    def about(text):
+        return not name or name in text.lower()
+
+    for vm in r["vms"]:
+        if not about(vm["name"]):
+            continue
+        ends = [s for s in vm["sessions"] if s["ending"] != "still running"]
+        oom = [s for s in ends if s["ending"].startswith("killed by the kernel")]
+        down = [s for s in ends if s["ending"].startswith("the host PC went down")]
+        guru = [s for s in ends if s["ending"].startswith("VM error")]
+        state = f"VM {vm['name']} is {vm['state']} now"
+        if oom:
+            verdict.append(f"{state}. It was killed {len(oom)} time(s) by the kernel because the whole host PC ran out of memory "
+                           f"(last at {oom[-1]['ended']}). VirtualBox shows a killed VM as \"aborted\". The VM itself did not fail: "
+                           "its log just stops each time, with no error.")
+        if down:
+            verdict.append(f"VM {vm['name']} stopped {len(down)} time(s) because the host PC shut down or rebooted while it was "
+                           f"running (last at {down[-1]['ended']}); that also shows as \"aborted\".")
+        if guru:
+            verdict.append(f"VM {vm['name']} had {len(guru)} VM error(s) of its own (Guru Meditation), last at {guru[-1]['ended']}: "
+                           "that is a fault inside VirtualBox or the guest, not a lack of memory.")
+        if not (oom or down or guru):
+            verdict.append(f"{state}; none of its logged sessions was killed, hit a VM error or lost its host in the window.")
+    for k in own_kills:
+        if about(k["victim"]) or about(k.get("cgroup") or ""):
+            lim = f" ({gib(k['cgroup_limit'])})" if k.get("cgroup_limit") else ""
+            verdict.append(f"{k['victim']} was killed at {k['time']} by its own memory limit{lim}, not by a shortage on the "
+                           f"whole machine: it used {gib(k['victim_bytes'])}, more than it is allowed.")
+    others = [k for k in glob_kills if not any(k["victim"] == f"VM {vm['name']}" for vm in r["vms"])]
+    for k in others:
+        if about(k["victim"]):
+            verdict.append(f"{k['victim']} was killed by the kernel at {k['time']} because the whole host PC ran out of memory.")
+
+    if glob_kills:
+        last = glob_kills[-1]
+        held = ", ".join(f"{t['name']} {gib(t['bytes'])}" for t in last["top"] if t["bytes"] >= 0.02 * (ram or 1))
+        swap = (f"swap {gib(last['swap_total'])} with {gib(last['swap_free'] or 0)} free"
+                if last.get("swap_total") else "no swap")
+        verdict.append(f"At the last whole-machine kill ({last['time']}) the host had {gib(ram)} RAM and {swap}. "
+                       f"Holding the memory: {held}. The kernel kills the largest, which is why the victim is the biggest holder "
+                       "and not necessarily the one that grew.")
+        for t in r["trends"]:
+            if t["trend"] == "grew":
+                pts = " -> ".join(gib(p["bytes"]) for p in t["points"])
+                b = [p["bytes"] for p in t["points"]]
+                level = len(b) >= 3 and abs(b[-1] - b[-2]) <= 0.05 * b[-1]
+                verdict.append(f"{t['name']} grew between kills: {pts}."
+                               + (" It was level at the end, which looks like a large steady size rather than endless growth."
+                                  if level else " It was still growing at the last kill."))
+                tips.append(f"{t['name']} is the one that grew. Find out what it was doing before changing anything; its limits and "
+                            "its log are under Services if it is a service. Growth alone does not prove a leak.")
+        vm_total = sum(vm["memory_bytes"] for vm in r["vms"] if vm["state"] in ("running", "paused"))
+        for vm in r["vms"]:
+            if ram and vm["memory_bytes"] >= 0.4 * ram:
+                tips.append(f"VM {vm['name']} is given {gib(vm['memory_bytes'])} of a {gib(ram)} host. A smaller size leaves room "
+                            "for everything else (needs the VM shut down).")
+        if ram and vm_total >= 0.75 * ram:
+            tips.append(f"The running VMs are given {gib(vm_total)} together, of {gib(ram)} RAM.")
+        if ram and (last.get("swap_total") or 0) < 0.25 * ram:
+            tips.append(f"Swap is {gib(last.get('swap_total') or 0)} on a {gib(ram)} machine; more swap absorbs a spike instead of a kill.")
+    for s in r["services"]:
+        mx = s["memory_max"]
+        if mx is None:
+            tips.append(f"{s['unit']} has no memory limit (MemoryMax): nothing stops it taking the whole machine. "
+                        "A limit sized to what it should need makes it the one that is restarted.")
+        elif ram and mx >= 0.5 * ram:
+            tips.append(f"{s['unit']} is limited to {gib(mx)}, which is {round(100 * mx / ram)}% of RAM: too high to protect "
+                        "anything else. A lower MemoryMax makes it the one that is restarted.")
+    if not verdict:
+        verdict.append("No kill, VM error or host shutdown that matches was found in the window. "
+                       "Try a longer window, or name the VM or program exactly.")
+    return verdict, list(dict.fromkeys(tips))
+
+
+def main():
+    opts = parse_args()
+    try:
+        print(json.dumps(build(opts), indent=1))
+    except Exception as e:                      # one JSON object, always
+        print(json.dumps({"error": f"the crash report failed: {type(e).__name__}: {e}"}))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

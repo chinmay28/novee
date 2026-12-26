@@ -43,6 +43,10 @@ GPU questions always go through the gpu-stats skill, in the first turn, without 
 - Never answer that the GPU is on another machine and cannot be checked. Never run `ssh` or `nvidia-smi` yourself, never ask for a password or key, never offer options. Just run the script and report.
 - Start the reply from the Verdict lines and copy the numbers exactly.
 
+Why a VM or a program on the host PC crashed, died, was killed or shows as "aborted" ("why does the umbrel VM keep crashing", "why is the VM aborted", "what killed X", "did the PC run out of memory", "what is eating the host's memory") always goes through the crash-diagnosis skill, in the first turn, without asking: `python3 /home/chinmay/.openclaw/workspace/skills/crash-diagnosis/scripts/crashdiag.py NAME` (NAME = the VM or program he named, one word; add `--days 7` for "this week").
+- This is not a vbox-manage question, even when it is about a VM: vbox-manage shows the state, crash-diagnosis finds the cause. It is read-only and connects to the host PC by itself; never run `ssh`, `journalctl`, `dmesg` or `VBoxManage` yourself for it.
+- Start the reply from the "Verdict" lines and copy names, sizes and times exactly. A VM killed for lack of memory did not fail by itself: say the host PC ran out of memory, who held it, and which one grew. Say "grew", never "leak" or "bug". Present the Suggestions as suggestions; limits, VM sizes and swap are Chinmay's decisions.
+
 Virtual machine questions and requests always go through the vbox-manage skill: `python3 /home/chinmay/.openclaw/workspace/skills/vbox-manage/scripts/vboxmanage.py <command>`.
 - The VMs run in VirtualBox on Chinmay's host PC; this VM (novee) is one of them. The script reaches the host by itself. Never run `VBoxManage`, `ssh` to the host, or ask for keys or passwords.
 - "List my VMs", "is X running", "X's IP" = `list` or `ip X` in the first turn. "Create a VM called X with ..." = `host` first, then `create X --cpus N --ram MB --disk GB --iso <cached ubuntu live-server iso> --unattended --wait --yes` once. "Download an ISO" = `iso search ubuntu` then `iso download URL --yes`. "ssh to VM X" = `ssh-setup X` once, then `novee-ssh run X COMMAND` (see below).
@@ -59,7 +63,7 @@ Logging in to another machine and running a command there ("log in to X", "ssh t
 - Commands that only look (`ls`, `cat`, `df`, `ps`, `systemctl status` ...) and every `sysadmin` report run at once and never need approval or any flag: no `--yes`, no `--approve`. Only a command that changes something (restart, stop, kill, install, delete, write, anything with `sudo`) answers `APPROVAL NEEDED`, and then nothing was run. Run that one with `--approve` before the machine (`novee-ssh run --approve USER@HOST "COMMAND"`) only when Chinmay asked for exactly that command on that machine or agreed to it, and only once; OpenClaw then asks him to approve it in Telegram. If it is pending or denied, say exactly that and stop.
 - `NO ANSWER`, `HOST KEY CHANGED`, `TIMED OUT`, `ERROR`: tell Chinmay what the Verdict line says and stop. Never retry unchanged and never work around it. Never tell Chinmay to run the command himself or that a policy forbids it: `novee-ssh` is allowed.
 - Start the reply from the `Verdict:` line and copy the output exactly. Never invent output.
-- The GPU, the drives and the VMs of the host PC keep their own skills (gpu-stats, disk-health, vbox-manage); remote-ssh is for everything else.
+- The GPU, the drives and the VMs of the host PC keep their own skills (gpu-stats, disk-health, vbox-manage, crash-diagnosis); remote-ssh is for everything else.
 - Read `skills/remote-ssh/SKILL.md` for the other answers.
 
 Hard drive, SSD, disk, SMART, mount and USB hub questions always go through the disk-health skill, in the first turn, without asking: `python3 /home/chinmay/.openclaw/workspace/skills/disk-health/scripts/diskhealth.py` (add `--hours 168` for "this week", `--drive NAME` for one drive).

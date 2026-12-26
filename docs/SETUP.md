@@ -101,6 +101,22 @@ The report runs `smartctl`, `tune2fs -l` and `lsusb -v` through `sudo -n`, so th
 
 On the VM: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/disk-health`, make sure the host's key is in `~/.ssh/known_hosts`, and copy `examples/disk-health.example.json` to `~/.config/novee/disk-health.json` with the real address. On the host PC itself `scripts/diskhealth.py` runs without a config and uses the local `~/.local/bin/novee-disk-report`.
 
+## 7a. crash-diagnosis
+
+Same pattern again: the VMs and their logs are on the host PC, which offers one read-only report command.
+
+On the host PC:
+
+```bash
+install -m 755 skills/crash-diagnosis/host/novee-crash-report ~/.local/bin/novee-crash-report
+# one line in ~/.ssh/authorized_keys, with the VM's address and the public key from the VM:
+restrict,from="VM_ADDRESS",command="/home/USER/.local/bin/novee-crash-report" ssh-ed25519 AAAA... novee-crash-diagnosis
+```
+
+The report reads the kernel log of earlier boots (`journalctl`, so the host user must be in the `adm` or `systemd-journal` group), the VirtualBox logs of the user's own VMs (`VBoxManage`, as the user who owns them) and `systemctl show`. It needs no sudo. The script accepts only `--days N` and `--name NAME`; anything else is rejected, so the key cannot be used for anything but the report.
+
+On the VM: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/crash-diagnosis`, make sure the host's key is in `~/.ssh/known_hosts`, and copy `examples/crash-diagnosis.example.json` to `~/.config/novee/crash-diagnosis.json` with the real address. On the host PC itself `scripts/crashdiag.py` runs without a config and uses the local `~/.local/bin/novee-crash-report`. The host script is not updated by the sync; reinstall it by hand when it changes.
+
 ## 8. receipts (optional, off by default)
 
 Since November 20 Novee answers receipt questions with the browser (section 9) and `AGENTS.md` no longer routes anything here. The skill stays in the repository as an offline archive for whoever wants one; on Novee's VM it is switched off with `openclaw config set skills.entries.receipts.enabled false --strict-json`, so the model is not offered two ways to do the same thing.
